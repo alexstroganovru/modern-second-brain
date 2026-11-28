@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import config, db, facts, summarize  # noqa: E402
+from brain import config, consolidate, db, facts, summarize  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
@@ -203,6 +203,158 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(facts.mark_for_extraction(self.conn, days=14), 1)
         self.assertEqual(summarize.pending_count(self.conn), 1)
         self.assertEqual(facts.mark_for_extraction(self.conn, ids=[rid]), 1)
+
+
+def ops(*items) -> str:
+    return json.dumps({"ops": list(items)})
+
+
+class ConsolidateTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.topic = facts.get_or_create_topic(self.conn, "Клуб", "project")
+        self.conn.commit()
+
+    def queue(self, text, when, type_="state", topic="Клуб"):
+        rid = record(self.conn, f"{when}-{text}", when)
+        facts.queue_candidates(self.conn, rid, when, [dict(text=text, type=type_, topic=topic, topic_kind="project",
+                                                           said_by="me", due=None)])
+        self.conn.commit()
+        return rid
+
+    def fact(self, text, when, type_="state", author="model"):
+        fid = facts.add_fact(self.conn, self.topic["id"], type_, text, when, author)
+        self.conn.commit()
+        return fid
+
+    def run_with(self, *answers):
+        with mock.patch.object(summarize, "chat", side_effect=list(answers)) as chat:
+            result = consolidate.run(self.conn, self.cfg, log=lambda *_: None)
+        return result, chat
+
+    def last_candidate(self):
+        return self.conn.execute("SELECT * FROM fact_candidates ORDER BY id DESC").fetchone()
+
+    def test_add_creates_active_fact_with_source(self):
+        rid = self.queue("Цена клуба 5000", "2026-11-01T00:00:00Z")
+        result, chat = self.run_with(ops({"candidate": 1, "op": "add"}))
+        self.assertEqual(result, (1, 0))
+        self.assertIn("1. [state] Цена клуба 5000 — 2026-11-01", chat.call_args[0][2])
+        row = self.conn.execute("SELECT * FROM facts").fetchone()
+        self.assertEqual((row["text"], row["status"], row["author"]), ("Цена клуба 5000", "active", "model"))
+        self.assertEqual(self.conn.execute("SELECT record_id FROM fact_sources").fetchone()[0], rid)
+        cand = self.last_candidate()
+        self.assertEqual((cand["status"], cand["result"]), ("applied", "add"))
+
+    def test_new_topic_is_created_from_candidate(self):
+        self.queue("Канал за 990", "2026-11-01T00:00:00Z", type_="idea", topic="Telegram-канал")
+        self.run_with(ops({"candidate": 1, "op": "add"}))
+        self.assertIsNotNone(facts.find_topic(self.conn, "telegram-канал"))
+
+    def test_replace(self):
+        old = self.fact("Цена клуба 5000", "2026-11-01T00:00:00Z")
+        self.queue("Цена клуба 7000", "2026-11-20T00:00:00Z")
+        self.run_with(ops({"candidate": 1, "op": "replace", "fact": old}))
+        new = self.conn.execute("SELECT * FROM facts WHERE status = 'active'").fetchone()
+        self.assertEqual(new["text"], "Цена клуба 7000")
+        old_row = facts.get_fact(self.conn, old)
+        self.assertEqual((old_row["status"], old_row["replaced_by"], old_row["closed_at"]),
+                         ("replaced", new["id"], "2026-11-20T00:00:00Z"))
+
+    def test_older_candidate_never_replaces_newer_fact(self):
+        new = self.fact("Цена клуба 7000", "2026-11-20T00:00:00Z")
+        self.queue("Цена клуба 5000", "2026-11-01T00:00:00Z")
+        self.run_with(ops({"candidate": 1, "op": "replace", "fact": new}))
+        self.assertEqual(facts.get_fact(self.conn, new)["status"], "active")
+        history = self.conn.execute("SELECT * FROM facts WHERE id != ?", (new,)).fetchone()
+        self.assertEqual((history["text"], history["status"], history["replaced_by"]),
+                         ("Цена клуба 5000", "replaced", new))
+        self.assertEqual(self.last_candidate()["result"], "outdated")
+
+    def test_human_fact_gets_conflict_note_instead_of_change(self):
+        human = self.fact("Цена клуба 7000", "2026-11-20T00:00:00Z", author="human")
+        self.queue("Цена клуба 9000", "2026-11-25T00:00:00Z")
+        self.run_with(ops({"candidate": 1, "op": "replace", "fact": human}))
+        row = facts.get_fact(self.conn, human)
+        self.assertEqual(row["status"], "active")
+        self.assertIn("возможно, устарело: Цена клуба 9000", row["conflict_note"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0], 1)
+        self.assertEqual(self.last_candidate()["result"], "conflict")
+
+    def test_target_from_other_topic_becomes_add(self):
+        other = facts.get_or_create_topic(self.conn, "Сайт", "project")
+        foreign = facts.add_fact(self.conn, other["id"], "state", "Сайт на Tilda", "2026-11-01T00:00:00Z", "model")
+        self.conn.commit()
+        self.queue("Цена клуба 5000", "2026-11-02T00:00:00Z")
+        self.run_with(ops({"candidate": 1, "op": "replace", "fact": foreign}))
+        self.assertEqual(facts.get_fact(self.conn, foreign)["status"], "active")
+        self.assertEqual(self.last_candidate()["result"], "add")
+
+    def test_same_adds_source_without_new_fact(self):
+        fid = self.fact("Цена клуба 5000", "2026-11-01T00:00:00Z")
+        rid = self.queue("Клуб стоит 5000", "2026-11-10T00:00:00Z")
+        self.run_with(ops({"candidate": 1, "op": "same", "fact": fid}))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0], 1)
+        self.assertEqual(facts.get_fact(self.conn, fid)["last_mentioned_at"], "2026-11-10T00:00:00Z")
+        sources = [r[0] for r in self.conn.execute("SELECT record_id FROM fact_sources WHERE fact_id = ?", (fid,))]
+        self.assertIn(rid, sources)
+
+    def test_close_and_cancel(self):
+        task = self.fact("Ревью лендинга", "2026-11-01T00:00:00Z", type_="task")
+        idea = self.fact("Канал за 990", "2026-11-01T00:00:00Z", type_="idea")
+        self.queue("Ревью лендинга сделано", "2026-11-10T00:00:00Z", type_="task")
+        self.queue("Канал не запускаем", "2026-11-11T00:00:00Z", type_="decision")
+        self.run_with(ops({"candidate": 1, "op": "close", "fact": task}, {"candidate": 2, "op": "cancel", "fact": idea}))
+        self.assertEqual(facts.get_fact(self.conn, task)["status"], "done")
+        cancelled = facts.get_fact(self.conn, idea)
+        self.assertEqual((cancelled["status"], cancelled["closed_at"]), ("cancelled", "2026-11-11T00:00:00Z"))
+
+    def test_replacing_already_replaced_fact_goes_to_current(self):
+        a = self.fact("Цена 3000", "2026-10-01T00:00:00Z")
+        b = self.fact("Цена 5000", "2026-11-01T00:00:00Z")
+        facts.change_status(self.conn, a, "replaced", replaced_by=b)
+        self.conn.commit()
+        self.queue("Цена 7000", "2026-11-20T00:00:00Z")
+        self.run_with(ops({"candidate": 1, "op": "replace", "fact": a}))
+        self.assertEqual(facts.get_fact(self.conn, b)["status"], "replaced")
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT text FROM facts WHERE status = 'active'")], ["Цена 7000"])
+
+    def test_missing_op_means_add(self):
+        self.queue("Канал за 990", "2026-11-01T00:00:00Z", type_="idea")
+        self.run_with(ops())
+        self.assertEqual(self.last_candidate()["result"], "add")
+
+    def test_unparsable_answer_keeps_queue_and_retries(self):
+        self.queue("Цена 5000", "2026-11-01T00:00:00Z")
+        result, _ = self.run_with("не json")
+        self.assertEqual(result, (0, 1))
+        cand = self.last_candidate()
+        self.assertEqual(cand["status"], "pending")
+        self.assertTrue(cand["error"])
+        result, _ = self.run_with(ops({"candidate": 1, "op": "add"}))
+        self.assertEqual(result, (1, 0))
+        self.assertIsNone(self.last_candidate()["error"])
+
+    def test_not_configured_skips(self):
+        self.cfg["llm"]["base_url"] = ""
+        self.assertIsNone(consolidate.run(self.conn, self.cfg, log=lambda *_: None))
+
+    def test_topic_limit_takes_oldest_first(self):
+        self.cfg["knowledge"]["consolidate_limit"] = 1
+        self.queue("Новое", "2026-11-20T00:00:00Z", type_="idea", topic="Б")
+        self.queue("Старое", "2026-11-01T00:00:00Z", type_="idea", topic="А")
+        _, chat = self.run_with(ops({"candidate": 1, "op": "add"}))
+        self.assertEqual(chat.call_count, 1)
+        self.assertIn("Старое", chat.call_args[0][2])
+        self.assertEqual(consolidate.pending_count(self.conn), 1)
+
+    def test_batches_inside_topic_see_previous_batch(self):
+        self.cfg["knowledge"]["batch_size"] = 1
+        self.queue("Первое", "2026-11-01T00:00:00Z", type_="idea")
+        self.queue("Второе", "2026-11-02T00:00:00Z", type_="idea")
+        _, chat = self.run_with(ops({"candidate": 1, "op": "add"}), ops({"candidate": 1, "op": "add"}))
+        self.assertEqual(chat.call_count, 2)
+        self.assertIn("] Первое", chat.call_args_list[1][0][2])
 
 
 if __name__ == "__main__":
