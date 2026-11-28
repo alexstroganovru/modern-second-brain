@@ -11,6 +11,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional
 
+from .search import query_terms
 from .timeutil import now_iso
 
 TYPES = ("state", "decision", "task", "agreement", "priority", "idea")
@@ -214,3 +215,16 @@ def mark_for_extraction(conn: sqlite3.Connection, days: Optional[int] = None, id
                            (since,))
     conn.commit()
     return cur.rowcount
+
+
+def search_facts(conn: sqlite3.Connection, query: str, limit: int = 5) -> List[sqlite3.Row]:
+    """Актуальные факты под запрос — то же усечение слов, что у поиска по записям."""
+    terms = query_terms(query)
+    if not terms:
+        return []
+    match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+    return conn.execute(
+        """SELECT f.*, t.name AS topic_name FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid
+           JOIN topics t ON t.id = f.topic_id
+           WHERE facts_fts MATCH ? AND f.status = 'active'
+           ORDER BY bm25(facts_fts), f.valid_from DESC LIMIT ?""", (match, limit)).fetchall()

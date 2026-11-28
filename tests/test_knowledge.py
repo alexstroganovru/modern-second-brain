@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import cli, config, consolidate, db, facts, pages, summarize  # noqa: E402
+from brain import cli, config, consolidate, db, facts, mcp_server, pages, summarize  # noqa: E402
 from brain import sync as sync_mod  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
@@ -514,6 +514,41 @@ class CliTests(unittest.TestCase):
                     mock.patch.object(consolidate, "run", return_value=(0, 0)) as run:
                 self.run_cli(cfg, "sync", raw=raw)
             self.assertEqual(run.call_count, calls, raw)
+
+
+class McpReadTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, conn = fresh_db()
+        club = facts.get_or_create_topic(conn, "Клуб", "project")
+        facts.add_fact(conn, club["id"], "state", "Цена клуба 7000", "2026-11-26T00:00:00Z", "model")
+        facts.add_fact(conn, club["id"], "task", "Ревью лендинга", "2026-11-26T00:00:00Z", "model")
+        facts.add_fact(conn, club["id"], "idea", "Канал за 990", "2026-11-26T00:00:00Z", "model")
+        old = facts.add_fact(conn, club["id"], "state", "Цена клуба 3000", "2026-01-01T00:00:00Z", "model")
+        facts.change_status(conn, old, "replaced")
+        record(conn, "r1", "2026-11-26T00:00:00Z", body="обсуждали цену клуба", title="Цена клуба")
+        conn.close()
+
+    def text(self, name, args=None):
+        return mcp_server.call_tool(name, args or {}, self.cfg)["content"][0]["text"]
+
+    def test_page_tools(self):
+        self.assertIn("Цена клуба 7000", self.text("overview"))
+        self.assertTrue(self.text("topic", {"name": "клуб"}).startswith("# Клуб"))
+        self.assertIn("Ревью лендинга", self.text("open_items"))
+        self.assertIn("Канал за 990", self.text("ideas", {"topic": "Клуб"}))
+
+    def test_search_shows_active_facts_before_records(self):
+        text = self.text("search", {"query": "цена клуба"})
+        self.assertTrue(text.startswith("Актуальные факты:\n[№"), text)
+        self.assertIn("Записи архива:", text)
+        self.assertLess(text.index("Цена клуба 7000"), text.index("Записи архива:"))
+        self.assertNotIn("3000", text)
+
+    def test_tools_are_listed_read_only(self):
+        tools = {t["name"]: t for t in mcp_server.TOOLS}
+        for name in ("overview", "topic", "open_items", "ideas"):
+            self.assertTrue(tools[name]["annotations"]["readOnlyHint"], name)
+        self.assertIn("overview", mcp_server.INSTRUCTIONS)
 
 
 if __name__ == "__main__":
