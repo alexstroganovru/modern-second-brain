@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import config, consolidate, db, facts, summarize  # noqa: E402
+from brain import config, consolidate, db, facts, pages, summarize  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
@@ -355,6 +355,80 @@ class ConsolidateTests(unittest.TestCase):
         _, chat = self.run_with(ops({"candidate": 1, "op": "add"}), ops({"candidate": 1, "op": "add"}))
         self.assertEqual(chat.call_count, 2)
         self.assertIn("] Первое", chat.call_args_list[1][0][2])
+
+
+class PagesTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.club = facts.get_or_create_topic(self.conn, "Клуб", "project")
+        self.me = facts.get_or_create_topic(self.conn, "Я", "self")
+
+    def add(self, topic, type_, text, when, author="model", **kw):
+        fid = facts.add_fact(self.conn, topic["id"], type_, text, when, author, **kw)
+        self.conn.commit()
+        return fid
+
+    def test_empty_overview_points_to_archive(self):
+        self.assertIn("Свод пока пуст", pages.overview(self.conn, self.cfg, now=NOW))
+
+    def test_overview_sections(self):
+        self.add(self.me, "state", "Программист с 2012 года", "2026-11-01T00:00:00Z")
+        self.add(self.club, "priority", "Серия про второй мозг", "2026-11-25T00:00:00Z")
+        old = self.add(self.club, "state", "Цена 5000", "2026-11-01T00:00:00Z")
+        new = self.add(self.club, "state", "Цена 7000", "2026-11-26T00:00:00Z")
+        facts.change_status(self.conn, old, "replaced", replaced_by=new, closed_at="2026-11-26T00:00:00Z")
+        self.add(self.club, "agreement", "Прислать Ивану сценарий", "2026-11-20T00:00:00Z", due="2026-11-30")
+        human = self.add(self.club, "decision", "Клуб уходит в автоматизацию", "2026-11-27T00:00:00Z",
+                         author="human", client="ChatGPT")
+        facts.set_conflict(self.conn, human, "возможно, устарело: другое")
+        self.conn.commit()
+        text = pages.overview(self.conn, self.cfg, now=NOW)
+        for heading in ("## Кто я", "## Приоритеты сейчас", "## Проекты", "## Открытые задачи и договорённости",
+                        "## Что поменялось за 7 дней", "## Расхождения"):
+            self.assertIn(heading, text)
+        self.assertIn("Программист с 2012 года", text)
+        self.assertIn("**Клуб** — [№", text)
+        self.assertIn("Цена 7000 (было: Цена 5000)", text)
+        self.assertIn("срок 2026-11-30, висит 8 дн.", text)
+        self.assertIn("ты через ChatGPT", text)
+        self.assertIn("⚠ возможно, устарело: другое", text)
+
+    def test_limits_and_stale(self):
+        self.cfg["knowledge"]["overview_limits"]["open"] = 2
+        for i in range(4):
+            self.add(self.club, "task", f"Задача {i}", f"2026-11-2{i}T00:00:00Z")
+        self.add(self.club, "task", "Старая задача", "2026-09-01T00:00:00Z")
+        text = pages.overview(self.conn, self.cfg, now=NOW)
+        self.assertIn("…ещё 2 — open_items", text)
+        self.assertNotIn("Старая задача", text)
+        stale = pages.open_items_page(self.conn, self.cfg, now=NOW).split("## Давно без движения")[1]
+        self.assertIn("Старая задача", stale)
+
+    def test_topic_page_with_history_and_records(self):
+        rid = record(self.conn, "r1", "2026-11-26T00:00:00Z", title="Обсуждение цены")
+        old = self.add(self.club, "state", "Цена 5000", "2026-11-01T00:00:00Z")
+        new = self.add(self.club, "state", "Цена 7000", "2026-11-26T00:00:00Z", record_id=rid)
+        facts.change_status(self.conn, old, "replaced", replaced_by=new)
+        self.conn.commit()
+        text = pages.topic_page(self.conn, self.cfg, "клуб", now=NOW)
+        self.assertTrue(text.startswith("# Клуб"))
+        self.assertIn("## Состояние", text)
+        self.assertIn(f"[№{new}] Цена 7000 — 2026-11-26, id {rid}", text)
+        self.assertIn(f"[№{old}] Цена 5000 — 2026-11-01, заменён → №{new}", text)
+        self.assertIn(f"[id {rid}] Обсуждение цены — 2026-11-26", text)
+
+    def test_unknown_topic_suggests_similar(self):
+        self.assertIn("Похожие: Клуб", pages.topic_page(self.conn, self.cfg, "клу", now=NOW))
+        self.assertIn("Есть темы:", pages.topic_page(self.conn, self.cfg, "космос", now=NOW))
+
+    def test_open_items_order_and_ideas(self):
+        self.add(self.club, "task", "Без срока", "2026-11-01T00:00:00Z")
+        self.add(self.club, "agreement", "Со сроком", "2026-11-25T00:00:00Z", due="2026-11-29")
+        self.add(self.club, "idea", "Канал за 990", "2026-11-10T00:00:00Z")
+        text = pages.open_items_page(self.conn, self.cfg, now=NOW)
+        self.assertLess(text.index("Со сроком"), text.index("Без срока"))
+        self.assertIn("Канал за 990", pages.ideas_page(self.conn, self.cfg, now=NOW))
+        self.assertIn("не найдена", pages.ideas_page(self.conn, self.cfg, topic="космос", now=NOW))
 
 
 if __name__ == "__main__":
