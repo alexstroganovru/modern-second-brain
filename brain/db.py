@@ -80,6 +80,61 @@ CREATE TABLE IF NOT EXISTS source_cursor (
     cursor TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Ядро знаний (docs/superpowers/specs/2026-11-28-knowledge-core-design.md).
+-- Тема — то, о чём знание; синонимы ищутся в нормализованном виде (facts.normalize).
+CREATE TABLE IF NOT EXISTS topics (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS topic_aliases (
+    alias TEXT PRIMARY KEY,
+    topic_id INTEGER NOT NULL
+);
+-- Факт не удаляется, только меняет статус: active, replaced, done, cancelled, wrong.
+CREATE TABLE IF NOT EXISTS facts (
+    id INTEGER PRIMARY KEY,
+    topic_id INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    replaced_by INTEGER,
+    valid_from TEXT NOT NULL,
+    closed_at TEXT,
+    last_mentioned_at TEXT NOT NULL,
+    due TEXT,
+    author TEXT NOT NULL,
+    client TEXT,
+    conflict_note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS facts_topic ON facts (topic_id, status);
+CREATE TABLE IF NOT EXISTS fact_sources (
+    fact_id INTEGER NOT NULL,
+    record_id INTEGER NOT NULL,
+    PRIMARY KEY (fact_id, record_id)
+);
+-- Очередь кандидатов из пересказа: их сводит consolidate.
+CREATE TABLE IF NOT EXISTS fact_candidates (
+    id INTEGER PRIMARY KEY,
+    record_id INTEGER NOT NULL,
+    topic TEXT NOT NULL,
+    topic_kind TEXT NOT NULL,
+    type TEXT NOT NULL,
+    text TEXT NOT NULL,
+    said_by TEXT NOT NULL DEFAULT 'me',
+    due TEXT,
+    valid_from TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    result TEXT,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS fact_candidates_pending ON fact_candidates (status, valid_from);
+-- В поиске только актуальные факты.
+CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5 (text, topic, tokenize = 'trigram');
 """
 
 
