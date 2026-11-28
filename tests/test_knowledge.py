@@ -154,6 +154,7 @@ class ExtractionTests(unittest.TestCase):
             {"text": "", "type": "idea", "topic": "Клуб"},
             {"text": "Сдать сценарий", "type": "task", "topic": "Видео", "topic_kind": "странный", "due": "2026-12-01"},
             "строка вместо объекта",
+            {"text": "Тема перепутана с типом", "type": "state", "topic": "State"},
         ]
         out = facts.clean_candidates(raw)
         self.assertEqual([c["text"] for c in out], ["Цена клуба 7000", "Подрядчик решил делать на Tilda", "Сдать сценарий"])

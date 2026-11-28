@@ -174,7 +174,8 @@ def clean_candidates(raw) -> List[dict]:
         text = " ".join(str(item.get("text") or "").split())
         topic = " ".join(str(item.get("topic") or "").split())
         type_ = str(item.get("type") or "").strip()
-        if not text or not topic or type_ not in TYPES:
+        # Модель иногда пишет в тему название типа или вида («state», «project») — это не тема.
+        if not text or not topic or type_ not in TYPES or normalize(topic) in TYPES + KINDS:
             continue
         said_by = "other" if str(item.get("said_by") or "").strip() == "other" else "me"
         if said_by == "other" and type_ in ("decision", "priority"):
