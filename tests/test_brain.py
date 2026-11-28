@@ -1629,8 +1629,11 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(sorted(replies), [1, 2, 3, 4, 5, 6])
         self.assertEqual(replies[1]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual([t["name"] for t in replies[2]["result"]["tools"]],
-                         ["search", "get_record", "recent", "project", "overview", "topic", "open_items", "ideas"])
-        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in replies[2]["result"]["tools"]))
+                         ["search", "get_record", "recent", "project", "overview", "topic", "open_items", "ideas",
+                          "remember", "set_status"])
+        writes = {"remember", "set_status"}
+        self.assertTrue(all(t["annotations"]["readOnlyHint"] == (t["name"] not in writes)
+                            for t in replies[2]["result"]["tools"]))
         self.assertIn("Второй мозг", replies[3]["result"]["content"][0]["text"])
         self.assertIn("настроим поиск BM25", replies[4]["result"]["content"][0]["text"])
         self.assertEqual(replies[5]["error"]["code"], -32601)

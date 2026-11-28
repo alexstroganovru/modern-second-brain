@@ -228,3 +228,57 @@ def search_facts(conn: sqlite3.Connection, query: str, limit: int = 5) -> List[s
            JOIN topics t ON t.id = f.topic_id
            WHERE facts_fts MATCH ? AND f.status = 'active'
            ORDER BY bm25(facts_fts), f.valid_from DESC LIMIT ?""", (match, limit)).fetchall()
+
+
+STATUS_DONE_WORDS = {"done": "выполнено", "cancelled": "отменено", "wrong": "помечено как ошибка"}
+
+
+def remember(conn: sqlite3.Connection, text, topic: str, type_: str, topic_kind: Optional[str] = None,
+             due: Optional[str] = None, replaces: Iterable[int] = (), closes: Iterable[int] = (),
+             client: Optional[str] = None, now: Optional[str] = None) -> str:
+    """Факт со слов человека. Главнее вывода модели: фоновое сведение его не меняет.
+    Заменяемые и закрываемые номера выбирает ИИ, с которым человек говорит. Всё проверяется до записи."""
+    text = " ".join(str(text or "").split())
+    if not text:
+        raise ValueError("text: пустой факт")
+    if not " ".join(str(topic or "").split()):
+        raise ValueError("topic: нужна тема — проект, человек, область или «я»")
+    if type_ not in TYPES:
+        raise ValueError("type: одно из " + ", ".join(TYPES))
+    due = str(due or "").strip() or None
+    if due and not DATE.match(due):
+        raise ValueError("due: дата в виде ГГГГ-ММ-ДД")
+    replaces, closes = [int(x) for x in replaces or []], [int(x) for x in closes or []]
+    targets = {}
+    for fact_id in replaces + closes:
+        row = get_fact(conn, fact_id)
+        if row is None or row["status"] != "active":
+            raise ValueError(f"№{fact_id} нет или он уже не актуален — открой topic и возьми номер оттуда")
+        targets[fact_id] = row
+    now = now or now_iso()
+    t = get_or_create_topic(conn, topic, topic_kind or "area", now)
+    new_id = add_fact(conn, t["id"], type_, text, now, "human", client=client, due=due, now=now)
+    notes = [f"Записал №{new_id} в тему «{t['name']}»."]
+    for fact_id in replaces:
+        old = targets[fact_id]
+        change_status(conn, fact_id, "replaced", replaced_by=new_id, closed_at=now, now=now)
+        notes.append(f"Заменил №{fact_id} ({old['text']}, от {old['valid_from'][:10]}).")
+    for fact_id in closes:
+        change_status(conn, fact_id, "done", closed_at=now, now=now)
+        notes.append(f"Закрыл №{fact_id} ({targets[fact_id]['text']}).")
+    conn.commit()
+    return " ".join(notes)
+
+
+def set_status(conn: sqlite3.Connection, fact_id, status: str, now: Optional[str] = None) -> str:
+    if status not in STATUS_DONE_WORDS:
+        raise ValueError("status: одно из " + ", ".join(STATUS_DONE_WORDS))
+    try:
+        row = get_fact(conn, int(fact_id))
+    except (TypeError, ValueError):
+        row = None
+    if row is None:
+        raise ValueError(f"№{fact_id} нет")
+    change_status(conn, row["id"], status, now=now)
+    conn.commit()
+    return f"№{row['id']} ({row['text']}) — {STATUS_DONE_WORDS[status]}. Факт остаётся в истории."

@@ -551,5 +551,60 @@ class McpReadTests(unittest.TestCase):
         self.assertIn("overview", mcp_server.INSTRUCTIONS)
 
 
+class RememberTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.club = facts.get_or_create_topic(self.conn, "Клуб", "project")
+        self.price = facts.add_fact(self.conn, self.club["id"], "state", "Цена клуба 5000", "2026-11-12T00:00:00Z", "model")
+        self.task = facts.add_fact(self.conn, self.club["id"], "task", "Поднять цену", "2026-11-12T00:00:00Z", "model")
+        self.conn.commit()
+
+    def test_remember_replaces_and_closes(self):
+        msg = facts.remember(self.conn, "Цена клуба — 7000 ₽/мес", "клуб", "state", replaces=[self.price],
+                             closes=[self.task], client="ChatGPT", now="2026-11-28T10:00:00Z")
+        new = self.conn.execute("SELECT * FROM facts WHERE author = 'human'").fetchone()
+        self.assertEqual((new["client"], new["valid_from"], new["topic_id"]),
+                         ("ChatGPT", "2026-11-28T10:00:00Z", self.club["id"]))
+        self.assertIn(f"Записал №{new['id']} в тему «Клуб»", msg)
+        self.assertIn(f"Заменил №{self.price} (Цена клуба 5000, от 2026-11-12)", msg)
+        self.assertEqual(facts.get_fact(self.conn, self.price)["replaced_by"], new["id"])
+        self.assertEqual(facts.get_fact(self.conn, self.task)["status"], "done")
+
+    def test_remember_creates_topic_and_validates_before_writing(self):
+        facts.remember(self.conn, "Прислать сценарий", "Иван", "agreement", topic_kind="person", due="2026-12-01")
+        self.assertEqual(facts.find_topic(self.conn, "иван")["kind"], "person")
+        for change, needle in (({"type_": "мысль"}, "type"), ({"due": "завтра"}, "due"),
+                               ({"replaces": [999]}, "№999"), ({"text": " "}, "text"), ({"topic": ""}, "topic")):
+            args = dict(text="Факт", topic="Клуб", type_="state")
+            args.update(change)
+            with self.assertRaises(ValueError) as err:
+                facts.remember(self.conn, **args)
+            self.assertIn(needle, str(err.exception))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM facts WHERE text = 'Факт'").fetchone()[0], 0)
+
+    def test_set_status(self):
+        self.assertIn("помечено как ошибка", facts.set_status(self.conn, self.price, "wrong"))
+        self.assertEqual(facts.get_fact(self.conn, self.price)["status"], "wrong")
+        with self.assertRaises(ValueError):
+            facts.set_status(self.conn, self.price, "deleted")
+        with self.assertRaises(ValueError):
+            facts.set_status(self.conn, 999, "done")
+
+    def test_mcp_remember_is_signed_with_client(self):
+        self.conn.close()
+        mcp_server.handle({"method": "initialize", "params": {"clientInfo": {"name": "ChatGPT"}}}, self.cfg)
+        reply = mcp_server.call_tool("remember", {"text": "Цена 7000", "topic": "Клуб", "type": "state",
+                                                  "replaces": [self.price]}, self.cfg)
+        self.assertFalse(reply["isError"], reply)
+        conn = db.connect(self.cfg["db_path"])
+        self.assertEqual(conn.execute("SELECT client FROM facts WHERE author = 'human'").fetchone()[0], "ChatGPT")
+        self.assertTrue(mcp_server.call_tool("set_status", {"id": 999, "status": "done"}, self.cfg)["isError"])
+        tools = {t["name"]: t for t in mcp_server.TOOLS}
+        for name in ("remember", "set_status"):
+            self.assertFalse(tools[name]["annotations"]["readOnlyHint"], name)
+        self.assertIn("ТОЛЬКО", tools["remember"]["description"])
+        self.assertIn("remember", mcp_server.INSTRUCTIONS)
+
+
 if __name__ == "__main__":
     unittest.main()
