@@ -19,8 +19,17 @@ STATUSES = ("active", "replaced", "done", "cancelled", "wrong")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+REPO = re.compile(r"^[\w.-]+/([\w.-]+)$")
+
+
 def normalize(name) -> str:
-    return re.sub(r"\s+", " ", str(name or "").lower().replace("ё", "е")).strip()
+    """Ключ синонима: без регистра, пробелов, дефисов и кавычек, у репозитория owner/name — только name.
+    Так «Simple Claw» и «SimpleClaw», «club-landing» и «vladilenm/club_landing» — одна тема."""
+    text = str(name or "").strip().lower().replace("ё", "е")
+    repo = REPO.match(text)
+    if repo:
+        text = repo.group(1)
+    return re.sub(r"[\W_]+", "", text)
 
 
 def add_alias(conn: sqlite3.Connection, topic_id: int, alias: str) -> None:

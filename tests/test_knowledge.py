@@ -51,7 +51,12 @@ class TopicTests(unittest.TestCase):
         facts.add_alias(self.conn, t["id"], "Клуб")
         self.assertEqual(facts.find_topic(self.conn, "  клуб   незаменимые ")["id"], t["id"])
         self.assertEqual(facts.get_or_create_topic(self.conn, "КЛУБ", "area")["id"], t["id"])
-        self.assertEqual(facts.normalize("Ёлка  Новая"), "елка новая")
+        self.assertEqual(facts.normalize("Ёлка  Новая"), "елкановая")
+
+    def test_normalize_ignores_punctuation_and_repo_owner(self):
+        self.assertEqual(facts.normalize("Simple Claw"), facts.normalize("simpleclaw"))
+        self.assertEqual(facts.normalize("vladilenm/club_landing"), facts.normalize("club-landing"))
+        self.assertEqual(facts.normalize("Клуб «Незаменимые»"), "клубнезаменимые")
 
     def test_self_topic_is_single(self):
         me = facts.get_or_create_topic(self.conn, "я", "self")
@@ -171,6 +176,16 @@ class ExtractionTests(unittest.TestCase):
         row = self.conn.execute("SELECT * FROM fact_candidates").fetchone()
         self.assertEqual((row["record_id"], row["valid_from"], row["status"], row["text"]),
                          (rid, updated, "pending", "Цена клуба 7000"))
+
+    def test_topic_is_created_at_once_and_next_record_sees_it(self):
+        from brain.timeutil import now_iso
+        record(self.conn, "r1", now_iso())
+        record(self.conn, "r2", now_iso())
+        chat = self.summarize_with(
+            card([{"text": "Цена 7000", "type": "state", "topic": "Simple Claw", "topic_kind": "project"}]),
+            card([{"text": "Канал обновлений", "type": "decision", "topic": "SimpleClaw", "topic_kind": "project"}]))
+        self.assertIn("- Simple Claw (project", chat.call_args_list[1][0][2])
+        self.assertEqual([t["name"] for t in facts.list_topics(self.conn)], ["Simple Claw"])
 
     def test_disabled_knowledge_keeps_old_prompt_and_queue(self):
         from brain.timeutil import now_iso

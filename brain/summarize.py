@@ -43,14 +43,26 @@ FACTS_FIELD = (',\n  "facts": [{"text": "одно утверждение одн�
 
 FACTS_RULES = """
 
-Факты — то, что человеку и его ИИ-помощникам полезно знать о его делах и через месяц:
-state — состояние (цены, параметры, метрики, кто чем занимается), decision — решение, task — задача,
-agreement — договорённость или обещание (с кем и что), priority — на чём сейчас фокус, idea — идея.
-Тема — проект или продукт (project), человек или компания (person), область вроде финансов, контента
-или найма (area) или сам человек (self: кто он, его позиции). Если подходит тема из списка «Известные
-темы» в сообщении — пиши её имя точно как в списке. said_by: me — сказал, решил или пообещал сам
-человек; other — написал или решил кто-то другой. Технические подробности (ошибки, команды,
-исправления) в факты не пиши — они остаются в атомах. Нет фактов — пустой список."""
+Факты — знание о делах человека: его проектах, продуктах, людях, деньгах и планах, — которое будет
+верным и полезным и через месяц. Не больше 8 самых важных фактов на запись.
+state — состояние (цены, параметры, метрики, кто чем занимается), decision — решение, task — дело,
+которое человеку предстоит сделать в бизнесе или жизни, agreement — договорённость или обещание
+(с кем и что), priority — на чём сейчас фокус, idea — идея.
+
+Не пиши ход самого разговора с ассистентом: что искали, что нашли в архиве, какие файлы правили,
+что поручили ассистенту, следующие шаги беседы. Из такого разговора бери только итог, который меняет
+дела человека. Технические подробности (ошибки, команды, исправления) — не факты, они остаются в атомах.
+
+Пиши факт утверждением о мире, без «Пользователь…» и «Автор…»: «Цена клуба — 7000 ₽ в месяц»,
+«Result закрывается после выполнения обязательств перед студентами».
+
+Тема — крупная: проект или продукт (project), человек или компания (person), область вроде финансов,
+контента или найма (area) или сам человек (self: кто он, его позиции). Не заводи тему под деталь
+(цену, адрес, отдельный пост или страницу) — это факт внутри темы проекта. Сначала ищи тему в списке
+«Известные темы» в сообщении и пиши её имя точно как там. Если запись относится к проекту из строки
+«Проект», тема его фактов — этот проект (имя — последняя папка пути или имя репозитория).
+said_by: me — сказал, решил или пообещал сам человек; other — написал или решил кто-то другой.
+Нет фактов — пустой список."""
 
 KINDS = {
     "dialog": {
@@ -233,7 +245,6 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
     knowledge = cfg.get("knowledge") or {}
     extract = bool(knowledge.get("enabled"))
     window = int(knowledge.get("window_days", 90))
-    topics_text = facts.topics_prompt(conn) if extract else ""
     # Свежее — первым; записи, на которых модель уже падала, — в конец очереди.
     rows = conn.execute(
         f"""SELECT * FROM records
@@ -246,6 +257,8 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
     for row in rows:
         if on_progress:
             on_progress(done + failed, len(rows), row["ai_title"] or row["title"])
+        # Список тем — перед каждой записью: темы прошлой записи уже в нём.
+        topics_text = facts.topics_prompt(conn) if extract else ""
         try:
             answer = chat(llm, system_prompt(row["kind"], extract),
                           build_input(row, int(llm.get("max_input_chars", 60000)), topics_text))
@@ -266,7 +279,10 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
         )
         db.reindex(conn, row["id"])
         if extract and age_days(row["updated_at"]) <= window:
-            facts.queue_candidates(conn, row["id"], row["updated_at"], facts.clean_candidates(card.get("facts")))
+            candidates = facts.clean_candidates(card.get("facts"))
+            for c in candidates:
+                facts.get_or_create_topic(conn, c["topic"], c["topic_kind"])
+            facts.queue_candidates(conn, row["id"], row["updated_at"], candidates)
         conn.commit()
         done += 1
         log(f"  #{row['id']} {fields['ai_title'] or row['title']}")
