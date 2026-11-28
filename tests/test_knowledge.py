@@ -16,7 +16,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import config, consolidate, db, facts, pages, summarize  # noqa: E402
+from brain import cli, config, consolidate, db, facts, pages, summarize  # noqa: E402
+from brain import sync as sync_mod  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
@@ -429,6 +430,50 @@ class PagesTests(unittest.TestCase):
         self.assertLess(text.index("Со сроком"), text.index("Без срока"))
         self.assertIn("Канал за 990", pages.ideas_page(self.conn, self.cfg, now=NOW))
         self.assertIn("не найдена", pages.ideas_page(self.conn, self.cfg, topic="космос", now=NOW))
+
+
+class CliTests(unittest.TestCase):
+    def run_cli(self, cfg, *argv, raw=None):
+        path = Path(cfg["db_path"]).parent / "config.json"
+        path.write_text(json.dumps(raw or {}), encoding="utf-8")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"BRAIN_DB": cfg["db_path"], "BRAIN_CONFIG": str(path)}), \
+                contextlib.redirect_stdout(out):
+            code = cli.main(list(argv))
+        return code, out.getvalue()
+
+    def test_overview_topic_topics_and_merge(self):
+        cfg, conn = fresh_db()
+        club = facts.get_or_create_topic(conn, "Клуб", "project")
+        facts.get_or_create_topic(conn, "Незаменимые", "project")
+        facts.add_fact(conn, club["id"], "state", "Цена 7000", "2026-11-26T00:00:00Z", "model")
+        conn.commit()
+        self.assertIn("Цена 7000", self.run_cli(cfg, "overview")[1])
+        self.assertTrue(self.run_cli(cfg, "topic", "клуб")[1].startswith("# Клуб"))
+        self.assertIn("Незаменимые — project", self.run_cli(cfg, "topics")[1])
+        code, out = self.run_cli(cfg, "topics", "merge", "Незаменимые", "Клуб")
+        self.assertEqual(code, 0)
+        self.assertIn("влита", out)
+        self.assertEqual(self.run_cli(cfg, "topics", "merge", "нет", "Клуб")[0], 1)
+
+    def test_knowledge_backfill_needs_scope(self):
+        cfg, conn = fresh_db()
+        rid = record(conn, "r1", "2026-11-26T00:00:00Z")
+        conn.execute("UPDATE records SET summarized_hash = content_hash, summarized_at = '2026-11-26T00:00:00Z'")
+        conn.commit()
+        self.assertEqual(self.run_cli(cfg, "knowledge", "backfill")[0], 1)
+        code, out = self.run_cli(cfg, "knowledge", "backfill", "--ids", str(rid))
+        self.assertEqual(code, 0)
+        self.assertIn("отправлено на пересказ с извлечением фактов: 1", out)
+
+    def test_sync_consolidates_only_when_enabled(self):
+        cfg, _ = fresh_db()
+        for raw, calls in (({}, 0), ({"knowledge": {"enabled": True}}, 1)):
+            with mock.patch.object(sync_mod, "sync", return_value={}), \
+                    mock.patch.object(summarize, "summarize_pending", return_value=(0, 0)), \
+                    mock.patch.object(consolidate, "run", return_value=(0, 0)) as run:
+                self.run_cli(cfg, "sync", raw=raw)
+            self.assertEqual(run.call_count, calls, raw)
 
 
 if __name__ == "__main__":

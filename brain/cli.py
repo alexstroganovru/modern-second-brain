@@ -1,4 +1,4 @@
-"""Командная строка: brain sync | search | recent | project | show | status | summarize | mcp."""
+"""Командная строка: brain sync | search | recent | project | overview | topic | topics | knowledge | show | status | summarize | mcp."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +6,7 @@ import json
 import sys
 from typing import List, Optional
 
-from . import config, connectors, context, db, health, projects, render, status, summarize
+from . import config, connectors, consolidate, context, db, facts, health, pages, projects, render, status, summarize
 from . import search as search_mod
 from . import sync as sync_mod
 from .timeutil import age_days, now_iso
@@ -24,6 +24,8 @@ def cmd_sync(args, cfg) -> int:
         if not args.no_summarize:
             result = summarize.summarize_pending(conn, cfg, limit=args.limit, on_progress=rep.progress)
             rep.update(last_summarize=dict(zip(("done", "failed"), result)) if result else None)
+            if cfg["knowledge"]["enabled"]:
+                consolidate.run(conn, cfg)
     except Exception as exc:
         rep.finish(error=str(exc))
         raise
@@ -78,6 +80,49 @@ def cmd_project(args, cfg) -> int:
     except ValueError as exc:
         print(exc)
         return 1
+    return 0
+
+
+def cmd_overview(args, cfg) -> int:
+    print(pages.overview(db.connect(cfg["db_path"]), cfg))
+    return 0
+
+
+def cmd_topic(args, cfg) -> int:
+    print(pages.topic_page(db.connect(cfg["db_path"]), cfg, args.name))
+    return 0
+
+
+def cmd_topics(args, cfg) -> int:
+    conn = db.connect(cfg["db_path"])
+    if args.action == "merge":
+        if len(args.names) != 2:
+            print("нужно две темы: brain topics merge <откуда> <куда>")
+            return 1
+        try:
+            print(facts.merge_topics(conn, args.names[0], args.names[1]))
+        except ValueError as exc:
+            print(exc)
+            return 1
+        return 0
+    rows = facts.list_topics(conn)
+    for t in rows:
+        print(f"{t['name']} — {t['kind']}, актуальных фактов {t['active']}; синонимы: {t['aliases']}")
+    if not rows:
+        print("тем пока нет")
+    return 0
+
+
+def cmd_knowledge(args, cfg) -> int:
+    conn = db.connect(cfg["db_path"])
+    if args.action == "consolidate":
+        return 0 if consolidate.run(conn, cfg) is not None else 1
+    if not args.days and not args.ids:
+        print("укажи --days N или --ids 1,2,3")
+        return 1
+    ids = [int(x) for x in args.ids.split(",") if x.strip()] if args.ids else None
+    count = facts.mark_for_extraction(conn, days=args.days, ids=ids)
+    print(f"отправлено на пересказ с извлечением фактов: {count}. Дальше — brain summarize или brain sync")
     return 0
 
 
@@ -190,6 +235,24 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("project", help="список проектов или карточка проекта")
     s.add_argument("name", nargs="?", help="имя проекта, часть имени или путь")
     s.set_defaults(func=cmd_project)
+
+    s = sub.add_parser("overview", help="что верно сейчас: обзор из фактов")
+    s.set_defaults(func=cmd_overview)
+
+    s = sub.add_parser("topic", help="страница темы: факты, история, записи")
+    s.add_argument("name", help="имя темы или синоним")
+    s.set_defaults(func=cmd_topic)
+
+    s = sub.add_parser("topics", help="список тем; merge <откуда> <куда> — слить две темы")
+    s.add_argument("action", nargs="?", choices=("merge",))
+    s.add_argument("names", nargs="*")
+    s.set_defaults(func=cmd_topics)
+
+    s = sub.add_parser("knowledge", help="слой «Сейчас»: consolidate — свести очередь, backfill — извлечь из старых записей")
+    s.add_argument("action", choices=("consolidate", "backfill"))
+    s.add_argument("--days", type=int, help="backfill: записи не старше стольких дней")
+    s.add_argument("--ids", help="backfill: номера записей через запятую")
+    s.set_defaults(func=cmd_knowledge)
 
     s = sub.add_parser("show", help="показать запись целиком")
     s.add_argument("id", type=int)
