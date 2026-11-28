@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from typing import List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, List, Optional
 
 from .timeutil import now_iso
 
@@ -152,3 +153,54 @@ def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
         reindex_fact(conn, fact_id)
     conn.commit()
     return f"«{src['name']}» влита в «{dst['name']}»: фактов перенесено {moved}, имя стало синонимом"
+
+
+def clean_candidates(raw) -> List[dict]:
+    """Кандидаты из ответа модели. Без текста, без темы или с неизвестным типом — отбрасываются.
+    Решение или приоритет другого человека — не решение пользователя: такой кандидат становится состоянием."""
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        text = " ".join(str(item.get("text") or "").split())
+        topic = " ".join(str(item.get("topic") or "").split())
+        type_ = str(item.get("type") or "").strip()
+        if not text or not topic or type_ not in TYPES:
+            continue
+        said_by = "other" if str(item.get("said_by") or "").strip() == "other" else "me"
+        if said_by == "other" and type_ in ("decision", "priority"):
+            type_ = "state"
+        kind = str(item.get("topic_kind") or "").strip()
+        due = str(item.get("due") or "").strip()
+        out.append({"text": text[:500], "topic": topic[:120], "topic_kind": kind if kind in KINDS else "area",
+                    "type": type_, "said_by": said_by, "due": due if DATE.match(due) else None})
+    return out
+
+
+def queue_candidates(conn: sqlite3.Connection, record_id: int, valid_from: str, items: Iterable[dict]) -> int:
+    """Кандидаты записи в очередь сведения. Несведённые кандидаты прошлой версии записи заменяются:
+    модель пересказала запись заново целиком."""
+    conn.execute("DELETE FROM fact_candidates WHERE record_id = ? AND status = 'pending'", (record_id,))
+    count = 0
+    for c in items:
+        conn.execute(
+            """INSERT INTO fact_candidates (record_id, topic, topic_kind, type, text, said_by, due, valid_from)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (record_id, c["topic"], c["topic_kind"], c["type"], c["text"], c["said_by"], c["due"], valid_from))
+        count += 1
+    return count
+
+
+def mark_for_extraction(conn: sqlite3.Connection, days: Optional[int] = None, ids: Optional[List[int]] = None,
+                        now: Optional[datetime] = None) -> int:
+    """Отправить уже пересказанные записи на пересказ заново, чтобы извлечь из них факты:
+    извлечение идёт в том же вызове модели, что карточка."""
+    if ids:
+        marks = ", ".join("?" * len(ids))
+        cur = conn.execute(f"UPDATE records SET summarized_hash = NULL WHERE id IN ({marks})", [int(i) for i in ids])
+    else:
+        since = ((now or datetime.now(timezone.utc)) - timedelta(days=int(days or 0))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cur = conn.execute("UPDATE records SET summarized_hash = NULL WHERE updated_at > ? AND summarized_at IS NOT NULL",
+                           (since,))
+    conn.commit()
+    return cur.rowcount

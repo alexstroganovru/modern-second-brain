@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import config, db, facts  # noqa: E402
+from brain import config, db, facts, summarize  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
@@ -123,6 +123,86 @@ class FactStoreTests(unittest.TestCase):
             facts.merge_topics(self.conn, "нет такой", "Клуб")
         with self.assertRaises(ValueError):
             facts.merge_topics(self.conn, "Клуб", "незаменимые")
+
+
+def card(items) -> str:
+    return json.dumps({"title": "Карточка", "summary": "Кратко", "questions": [], "keywords": [],
+                       "atoms": [], "facts": items}, ensure_ascii=False)
+
+
+class ExtractionTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+
+    def summarize_with(self, *answers):
+        with mock.patch.object(summarize, "chat", side_effect=list(answers)) as chat:
+            summarize.summarize_pending(self.conn, self.cfg, log=lambda *_: None)
+        return chat
+
+    def test_clean_candidates(self):
+        raw = [
+            {"text": " Цена клуба  7000 ", "type": "state", "topic": "Клуб", "topic_kind": "project",
+             "said_by": "me", "due": ""},
+            {"text": "Подрядчик решил делать на Tilda", "type": "decision", "topic": "Сайт", "said_by": "other"},
+            {"text": "Без типа", "type": "мысль", "topic": "Клуб"},
+            {"text": "", "type": "idea", "topic": "Клуб"},
+            {"text": "Сдать сценарий", "type": "task", "topic": "Видео", "topic_kind": "странный", "due": "2026-12-01"},
+            "строка вместо объекта",
+        ]
+        out = facts.clean_candidates(raw)
+        self.assertEqual([c["text"] for c in out], ["Цена клуба 7000", "Подрядчик решил делать на Tilda", "Сдать сценарий"])
+        self.assertEqual(out[1]["type"], "state")  # чужое решение — не моё решение
+        self.assertEqual((out[2]["topic_kind"], out[2]["due"]), ("area", "2026-12-01"))
+        self.assertIsNone(out[0]["due"])
+        self.assertEqual(facts.clean_candidates("не список"), [])
+
+    def test_fresh_record_queues_candidates_with_its_date(self):
+        from brain.timeutil import now_iso
+        updated = now_iso()
+        rid = record(self.conn, "r1", updated)
+        facts.get_or_create_topic(self.conn, "Клуб", "project")
+        self.conn.commit()
+        chat = self.summarize_with(card([{"text": "Цена клуба 7000", "type": "state", "topic": "Клуб",
+                                          "topic_kind": "project"}]))
+        system, user = chat.call_args[0][1], chat.call_args[0][2]
+        self.assertIn('"facts"', system)
+        self.assertIn("Известные темы:\n- Клуб", user)
+        row = self.conn.execute("SELECT * FROM fact_candidates").fetchone()
+        self.assertEqual((row["record_id"], row["valid_from"], row["status"], row["text"]),
+                         (rid, updated, "pending", "Цена клуба 7000"))
+
+    def test_disabled_knowledge_keeps_old_prompt_and_queue(self):
+        from brain.timeutil import now_iso
+        self.cfg["knowledge"]["enabled"] = False
+        record(self.conn, "r1", now_iso())
+        chat = self.summarize_with(card([{"text": "Цена 100", "type": "state", "topic": "Клуб"}]))
+        self.assertNotIn('"facts"', chat.call_args[0][1])
+        self.assertNotIn("Известн", chat.call_args[0][2])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM fact_candidates").fetchone()[0], 0)
+
+    def test_old_record_gives_no_candidates(self):
+        record(self.conn, "old", "2020-01-01T00:00:00Z")
+        self.summarize_with(card([{"text": "Цена 100", "type": "state", "topic": "Клуб"}]))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM fact_candidates").fetchone()[0], 0)
+
+    def test_resummarized_record_replaces_pending_candidates(self):
+        from brain.timeutil import now_iso
+        rid = record(self.conn, "r1", now_iso())
+        facts.queue_candidates(self.conn, rid, now_iso(), [dict(text="старое", type="idea", topic="Клуб",
+                                                                topic_kind="project", said_by="me", due=None)])
+        self.conn.commit()
+        self.summarize_with(card([{"text": "новое", "type": "idea", "topic": "Клуб"}]))
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT text FROM fact_candidates")], ["новое"])
+
+    def test_backfill_marks_summarized_records(self):
+        from brain.timeutil import now_iso
+        rid = record(self.conn, "r1", now_iso())
+        record(self.conn, "old", "2020-01-01T00:00:00Z")
+        self.summarize_with(card([]), card([]))
+        self.assertEqual(summarize.pending_count(self.conn), 0)
+        self.assertEqual(facts.mark_for_extraction(self.conn, days=14), 1)
+        self.assertEqual(summarize.pending_count(self.conn), 1)
+        self.assertEqual(facts.mark_for_extraction(self.conn, ids=[rid]), 1)
 
 
 if __name__ == "__main__":

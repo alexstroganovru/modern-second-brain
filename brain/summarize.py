@@ -13,8 +13,8 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional, Tuple
 
-from . import connectors, db
-from .timeutil import now_iso
+from . import connectors, db, facts
+from .timeutil import age_days, now_iso
 
 # Каркас один на все типы записей: карточка того же формата, поиск и MCP от типа не зависят.
 FRAME = """Ты ведёшь «второй мозг» — поисковую базу прошлой работы человека: разговоров с ИИ,
@@ -27,14 +27,30 @@ FRAME = """Ты ведёшь «второй мозг» — поисковую б
   "summary": "3–6 предложений: {summary}",
   "questions": ["5–8 вопросов, которыми человек потом стал бы искать эту запись"],
   "keywords": ["15–30 ключевых слов и фраз"],
-  "atoms": [{{"kind": "decision|fix|error|command|fact|todo", "text": "..."}}]
+  "atoms": [{{"kind": "decision|fix|error|command|fact|todo", "text": "..."}}]{facts_field}
 }}
 
 Ключевые слова: названия проектов, продуктов, инструментов, людей, файлов. Русские слова давай
 в нескольких формах (клуб, клуба, клубу) и добавляй английские эквиваленты терминов.
 
 Атомы — конкретика, которую потом ищут дословно: {atoms} Ошибки и команды переписывай дословно.
-Нет такого — пустой список. Пиши на языке записи."""
+Нет такого — пустой список. Пиши на языке записи.{facts_rules}"""
+
+# Поле и правила фактов — только когда слой «Сейчас» включён (knowledge.enabled).
+FACTS_FIELD = (',\n  "facts": [{"text": "одно утверждение одной фразой", '
+               '"type": "state|decision|task|agreement|priority|idea", "topic": "имя темы", '
+               '"topic_kind": "project|person|area|self", "said_by": "me|other", "due": "ГГГГ-ММ-ДД или пусто"}]')
+
+FACTS_RULES = """
+
+Факты — то, что человеку и его ИИ-помощникам полезно знать о его делах и через месяц:
+state — состояние (цены, параметры, метрики, кто чем занимается), decision — решение, task — задача,
+agreement — договорённость или обещание (с кем и что), priority — на чём сейчас фокус, idea — идея.
+Тема — проект или продукт (project), человек или компания (person), область вроде финансов, контента
+или найма (area) или сам человек (self: кто он, его позиции). Если подходит тема из списка «Известные
+темы» в сообщении — пиши её имя точно как в списке. said_by: me — сказал, решил или пообещал сам
+человек; other — написал или решил кто-то другой. Технические подробности (ошибки, команды,
+исправления) в факты не пиши — они остаются в атомах. Нет фактов — пустой список."""
 
 KINDS = {
     "dialog": {
@@ -76,16 +92,18 @@ KINDS = {
 }
 
 
-def system_prompt(kind: str) -> str:
+def system_prompt(kind: str, with_facts: bool = False) -> str:
     spec = KINDS.get(kind) or KINDS["dialog"]
-    return FRAME.format(what=spec["what"], summary=spec["summary"], atoms=spec["atoms"])
+    return FRAME.format(what=spec["what"], summary=spec["summary"], atoms=spec["atoms"],
+                        facts_field=FACTS_FIELD if with_facts else "",
+                        facts_rules=FACTS_RULES if with_facts else "")
 
 
 def configured(llm: dict) -> bool:
     return bool(llm.get("base_url") and llm.get("model"))
 
 
-def build_input(row: sqlite3.Row, max_chars: int) -> str:
+def build_input(row: sqlite3.Row, max_chars: int, topics_text: str = "") -> str:
     body = row["body"]
     if len(body) > max_chars:
         head = int(max_chars * 0.7)
@@ -93,13 +111,15 @@ def build_input(row: sqlite3.Row, max_chars: int) -> str:
         body = (body[:head] + f"\n\n…[пропущено {len(body) - max_chars} символов из середины]…\n\n"
                 + body[-tail:])
     label = (KINDS.get(row["kind"]) or KINDS["dialog"])["label"]
-    return (
+    text = (
         f"Источник: {row['source']}\n"
         f"Проект: {row['project'] or '—'}\n"
         f"Название: {row['title']}\n"
         f"Даты: {row['started_at'] or '—'} — {row['updated_at']}\n\n"
-        f"{label}:\n{body}"
     )
+    if topics_text:
+        text += topics_text + "\n\n"
+    return text + f"{label}:\n{body}"
 
 
 def chat(llm: dict, system: str, user: str) -> str:
@@ -210,6 +230,10 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
     off = skip_disabled(conn, cfg)
     if off:
         log(f"без пересказа по настройке источника: {off}")
+    knowledge = cfg.get("knowledge") or {}
+    extract = bool(knowledge.get("enabled"))
+    window = int(knowledge.get("window_days", 90))
+    topics_text = facts.topics_prompt(conn) if extract else ""
     # Свежее — первым; записи, на которых модель уже падала, — в конец очереди.
     rows = conn.execute(
         f"""SELECT * FROM records
@@ -223,8 +247,10 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
         if on_progress:
             on_progress(done + failed, len(rows), row["ai_title"] or row["title"])
         try:
-            answer = chat(llm, system_prompt(row["kind"]), build_input(row, int(llm.get("max_input_chars", 60000))))
-            fields = card_fields(extract_json(answer))
+            answer = chat(llm, system_prompt(row["kind"], extract),
+                          build_input(row, int(llm.get("max_input_chars", 60000)), topics_text))
+            card = extract_json(answer)
+            fields = card_fields(card)
         except Exception as exc:
             failed += 1
             conn.execute("UPDATE records SET summary_error = ? WHERE id = ?", (str(exc)[:500], row["id"]))
@@ -239,6 +265,8 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
              fields["atoms"], row["content_hash"], now_iso(), row["id"]),
         )
         db.reindex(conn, row["id"])
+        if extract and age_days(row["updated_at"]) <= window:
+            facts.queue_candidates(conn, row["id"], row["updated_at"], facts.clean_candidates(card.get("facts")))
         conn.commit()
         done += 1
         log(f"  #{row['id']} {fields['ai_title'] or row['title']}")
