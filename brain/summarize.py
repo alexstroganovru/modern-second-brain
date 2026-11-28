@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional, Tuple
 
-from . import connectors, db, facts
+from . import connectors, db, facts, projects
 from .timeutil import age_days, now_iso
 
 # Каркас один на все типы записей: карточка того же формата, поиск и MCP от типа не зависят.
@@ -57,10 +57,11 @@ state — состояние (цены, параметры, метрики, кт
 «Result закрывается после выполнения обязательств перед студентами».
 
 Тема — крупная: проект или продукт (project), человек или компания (person), область вроде финансов,
-контента или найма (area) или сам человек (self: кто он, его позиции). Не заводи тему под деталь
-(цену, адрес, отдельный пост или страницу) — это факт внутри темы проекта. Сначала ищи тему в списке
-«Известные темы» в сообщении и пиши её имя точно как там. Если запись относится к проекту из строки
-«Проект», тема его фактов — этот проект (имя — последняя папка пути или имя репозитория).
+контента или найма (area) или сам человек (self: кто он, его позиции). Тема — то, о чём факт: продукт,
+компания, человек. Не заводи тему под деталь (цену, адрес, отдельный пост или страницу) — это факт
+внутри темы проекта. Сначала ищи тему в списке «Известные темы» в сообщении и пиши её имя точно как
+там. Строка «Проект» — папка или репозиторий, где шла работа: бери её темой, только если факт про
+сам этот проект; разговор в папке youtube про юридическую схему SimpleClaw — это тема SimpleClaw.
 said_by: me — сказал, решил или пообещал сам человек; other — написал или решил кто-то другой.
 Нет фактов — пустой список."""
 
@@ -115,7 +116,7 @@ def configured(llm: dict) -> bool:
     return bool(llm.get("base_url") and llm.get("model"))
 
 
-def build_input(row: sqlite3.Row, max_chars: int, topics_text: str = "") -> str:
+def build_input(row: sqlite3.Row, max_chars: int, topics_text: str = "", project: Optional[str] = None) -> str:
     body = row["body"]
     if len(body) > max_chars:
         head = int(max_chars * 0.7)
@@ -125,7 +126,7 @@ def build_input(row: sqlite3.Row, max_chars: int, topics_text: str = "") -> str:
     label = (KINDS.get(row["kind"]) or KINDS["dialog"])["label"]
     text = (
         f"Источник: {row['source']}\n"
-        f"Проект: {row['project'] or '—'}\n"
+        f"Проект: {project if project is not None else (row['project'] or '—')}\n"
         f"Название: {row['title']}\n"
         f"Даты: {row['started_at'] or '—'} — {row['updated_at']}\n\n"
     )
@@ -259,9 +260,14 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
             on_progress(done + failed, len(rows), row["ai_title"] or row["title"])
         # Список тем — перед каждой записью: темы прошлой записи уже в нём.
         topics_text = facts.topics_prompt(conn) if extract else ""
+        # Для фактов — имя проекта по общему правилу: служебные папки чатов проектом не считаются.
+        project = None
+        if extract:
+            key, name = projects.project_key(row["project"])
+            project = name if key else "—"
         try:
             answer = chat(llm, system_prompt(row["kind"], extract),
-                          build_input(row, int(llm.get("max_input_chars", 60000)), topics_text))
+                          build_input(row, int(llm.get("max_input_chars", 60000)), topics_text, project))
             card = extract_json(answer)
             fields = card_fields(card)
         except Exception as exc:

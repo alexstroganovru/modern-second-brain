@@ -36,8 +36,8 @@ def fresh_db():
     return cfg, db.connect(cfg["db_path"])
 
 
-def record(conn, ext, updated, body="текст записи", title="Запись") -> int:
-    db.upsert(conn, Record("codex", ext, title, body, updated))
+def record(conn, ext, updated, body="текст записи", title="Запись", project=None) -> int:
+    db.upsert(conn, Record("codex", ext, title, body, updated, project=project))
     conn.commit()
     return conn.execute("SELECT id FROM records WHERE external_id = ?", (ext,)).fetchone()[0]
 
@@ -187,6 +187,15 @@ class ExtractionTests(unittest.TestCase):
         self.assertIn("- Simple Claw (project", chat.call_args_list[1][0][2])
         self.assertEqual([t["name"] for t in facts.list_topics(self.conn)], ["Simple Claw"])
 
+    def test_service_folders_are_not_shown_as_projects(self):
+        from brain.timeutil import now_iso
+        record(self.conn, "r1", now_iso(), project="~/Documents/Codex/2026-11-27/new-chat")
+        record(self.conn, "r2", now_iso(), project="~/Documents/dev/club-landing")
+        chat = self.summarize_with(card([]), card([]))
+        inputs = [c[0][2] for c in chat.call_args_list]
+        self.assertTrue(any("Проект: —\n" in text for text in inputs), inputs)
+        self.assertTrue(any("Проект: club-landing\n" in text for text in inputs), inputs)
+
     def test_disabled_knowledge_keeps_old_prompt_and_queue(self):
         from brain.timeutil import now_iso
         self.cfg["knowledge"]["enabled"] = False
@@ -334,6 +343,21 @@ class ConsolidateTests(unittest.TestCase):
         self.run_with(ops({"candidate": 1, "op": "replace", "fact": a}))
         self.assertEqual(facts.get_fact(self.conn, b)["status"], "replaced")
         self.assertEqual([r[0] for r in self.conn.execute("SELECT text FROM facts WHERE status = 'active'")], ["Цена 7000"])
+
+    def test_candidates_of_one_batch_can_reference_each_other(self):
+        first = self.queue("Result закрывается", "2026-11-26T00:00:00Z")
+        second = self.queue("Школа Result закрывается", "2026-11-27T00:00:00Z")
+        self.queue("Цена 29 000 ₽", "2026-11-26T12:00:00Z")
+        self.queue("Цена 19 000 ₽", "2026-11-27T12:00:00Z")
+        _, chat = self.run_with(ops({"candidate": 1, "op": "add"}, {"candidate": 2, "op": "add"},
+                                    {"candidate": 3, "op": "same", "fact": "c1"},
+                                    {"candidate": 4, "op": "replace", "fact": "c2"}))
+        self.assertIn('"fact": "c1"', consolidate.SYSTEM)
+        active = [r[0] for r in self.conn.execute("SELECT text FROM facts WHERE status = 'active' ORDER BY id")]
+        self.assertEqual(active, ["Result закрывается", "Цена 19 000 ₽"])
+        closing = self.conn.execute("SELECT id FROM facts WHERE text = 'Result закрывается'").fetchone()[0]
+        sources = [r[0] for r in self.conn.execute("SELECT record_id FROM fact_sources WHERE fact_id = ?", (closing,))]
+        self.assertEqual(sorted(sources), sorted([first, second]))
 
     def test_missing_op_means_add(self):
         self.queue("Канал за 990", "2026-11-01T00:00:00Z", type_="idea")
