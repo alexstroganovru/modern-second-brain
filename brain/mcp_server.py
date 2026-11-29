@@ -197,12 +197,13 @@ TOOLS = [
         "name": "set_status",
         "description": (
             "Сменить статус факта по номеру: done — задача или договорённость выполнена, cancelled — отменена, "
-            "wrong — факт ошибочный (то, что он заменил, снова становится актуальным). Только по словам пользователя "
+            "wrong — факт ошибочный (то, что он заменил, снова становится актуальным), dropped — не факт, а шум "
+            "(хеш коммита, id формы, тестовая задача), скрывается совсем. Только по словам пользователя "
             "в этом разговоре. Факт не удаляется, остаётся в истории."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"id": {"type": "integer"}, "status": {"type": "string", "enum": ["done", "cancelled", "wrong"]}},
+            "properties": {"id": {"type": "integer"}, "status": {"type": "string", "enum": ["done", "cancelled", "wrong", "dropped"]}},
             "required": ["id", "status"],
         },
         "annotations": WRITE,

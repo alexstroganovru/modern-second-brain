@@ -136,10 +136,15 @@ def cmd_knowledge(args, cfg) -> int:
 def cmd_fact(args, cfg) -> int:
     conn = db.connect(cfg["db_path"])
     try:
-        if args.action == "move":
-            print(facts.move_fact(conn, args.id, args.value))
+        if args.action == "drop":
+            for fact_id in [x for arg in args.args for x in arg.split(",") if x.strip()]:
+                print(facts.set_status(conn, fact_id, "dropped"))
+        elif len(args.args) != 2:
+            raise ValueError(f"brain fact {args.action} <№> <{'тема' if args.action == 'move' else 'статус'}>")
+        elif args.action == "move":
+            print(facts.move_fact(conn, args.args[0], args.args[1]))
         else:
-            print(facts.set_status(conn, args.id, args.value))
+            print(facts.set_status(conn, args.args[0], args.args[1]))
     except ValueError as exc:
         print(exc)
         return 1
@@ -275,10 +280,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ids", help="backfill: номера записей через запятую")
     s.set_defaults(func=cmd_knowledge)
 
-    s = sub.add_parser("fact", help="move <№> <тема> — перенести факт; status <№> <done|cancelled|wrong> — сменить статус")
-    s.add_argument("action", choices=("move", "status"))
-    s.add_argument("id", type=int)
-    s.add_argument("value")
+    s = sub.add_parser("fact", help="move <№> <тема> — перенести факт; status <№> <done|cancelled|wrong|dropped> — "
+                                     "сменить статус; drop <№> [<№> …] — убрать как шум")
+    s.add_argument("action", choices=("move", "status", "drop"))
+    s.add_argument("args", nargs="+")
     s.set_defaults(func=cmd_fact)
 
     s = sub.add_parser("show", help="показать запись целиком")

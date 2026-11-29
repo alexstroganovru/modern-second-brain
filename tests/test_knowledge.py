@@ -682,6 +682,25 @@ class CliTests(unittest.TestCase):
         self.assertIn("выполнено", self.run_cli(cfg, "fact", "status", str(fid), "done")[1])
         self.assertEqual(self.run_cli(cfg, "fact", "status", "999", "done")[0], 1)
 
+    def test_fact_drop_hides_noise_everywhere(self):
+        cfg, conn = fresh_db()
+        club = facts.get_or_create_topic(conn, "Клуб", "project")
+        keep = facts.add_fact(conn, club["id"], "state", "Цена клуба 7000", "2026-11-26T00:00:00Z", "model")
+        a = facts.add_fact(conn, club["id"], "state", "Изменения запушены коммитом 266a777", "2026-11-26T00:00:00Z", "model")
+        b = facts.add_fact(conn, club["id"], "task", "Купить молоко и хлеб", "2026-11-26T00:00:00Z", "model")
+        conn.commit()
+        code, out = self.run_cli(cfg, "fact", "drop", f"{a},{b}")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("убрано как шум"), 2)
+        conn = db.connect(cfg["db_path"])
+        page = pages.topic_page(conn, cfg, "клуб")
+        self.assertIn("Цена клуба 7000", page)
+        self.assertNotIn("266a777", page)
+        self.assertNotIn("молоко", page)
+        self.assertNotIn("молоко", pages.open_items_page(conn, cfg))
+        self.assertEqual(facts.get_fact(conn, keep)["status"], "active")
+        self.assertEqual(self.run_cli(cfg, "fact", "move", str(keep))[0], 1)
+
     def test_knowledge_backfill_needs_scope(self):
         cfg, conn = fresh_db()
         rid = record(conn, "r1", "2026-11-26T00:00:00Z")
@@ -806,6 +825,7 @@ class RememberTests(unittest.TestCase):
         self.assertEqual(facts.get_fact(self.conn, self.price)["status"], "wrong")
         with self.assertRaises(ValueError):
             facts.set_status(self.conn, self.price, "deleted")
+        self.assertIn("Не показывается", facts.set_status(self.conn, self.task, "dropped"))
         with self.assertRaises(ValueError):
             facts.set_status(self.conn, 999, "done")
 

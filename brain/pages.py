@@ -201,7 +201,7 @@ def topic_page(conn: sqlite3.Connection, cfg: dict, name: str, now: Optional[dat
             rows = open_sorted(rows)
         lines += section(TYPE_TITLES[type_], [
             line(f) + (" — давно без движения" if is_stale(f, now, stale_days) else "") for f in rows])
-    history = _facts(conn, f"f.topic_id IN ({_in(tree)}) AND f.status != 'active'", tree,
+    history = _facts(conn, f"f.topic_id IN ({_in(tree)}) AND f.status NOT IN ('active', 'dropped')", tree,
                      "COALESCE(f.closed_at, f.updated_at) DESC")
     lines += section("История", [
         f"[№{f['id']}] " + (f"{f['topic_name']}: " if f["topic_id"] != topic["id"] else "")

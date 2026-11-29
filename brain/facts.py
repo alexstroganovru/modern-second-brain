@@ -16,7 +16,7 @@ from .timeutil import now_iso
 
 TYPES = ("state", "decision", "task", "agreement", "priority", "idea")
 KINDS = ("project", "person", "area", "self")
-STATUSES = ("active", "replaced", "done", "cancelled", "wrong")
+STATUSES = ("active", "replaced", "done", "cancelled", "wrong", "dropped")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -398,7 +398,8 @@ def search_facts(conn: sqlite3.Connection, query: str, limit: int = 5) -> List[s
            ORDER BY bm25(facts_fts), f.valid_from DESC LIMIT ?""", (match, limit)).fetchall()
 
 
-STATUS_DONE_WORDS = {"done": "выполнено", "cancelled": "отменено", "wrong": "помечено как ошибка"}
+STATUS_DONE_WORDS = {"done": "выполнено", "cancelled": "отменено", "wrong": "помечено как ошибка",
+                     "dropped": "убрано как шум"}
 
 
 def remember(conn: sqlite3.Connection, text, topic: str, type_: str, topic_kind: Optional[str] = None,
@@ -457,7 +458,9 @@ def set_status(conn: sqlite3.Connection, fact_id, status: str, now: Optional[str
     if row is None:
         raise ValueError(f"№{fact_id} нет")
     change_status(conn, row["id"], status, now=now)
-    notes = [f"№{row['id']} ({row['text']}) — {STATUS_DONE_WORDS[status]}. Факт остаётся в истории."]
+    # Шум (хеш коммита, id формы, тестовая задача) не нужен и в истории темы, но из базы не удаляется.
+    tail = "Не показывается ни в обзоре, ни в истории." if status == "dropped" else "Факт остаётся в истории."
+    notes = [f"№{row['id']} ({row['text']}) — {STATUS_DONE_WORDS[status]}. {tail}"]
     if status == "wrong":
         # Ошибочный факт не мог ничего заменить: то, что он вытеснил, снова актуально.
         for old in conn.execute("SELECT * FROM facts WHERE replaced_by = ? AND status = 'replaced'",
