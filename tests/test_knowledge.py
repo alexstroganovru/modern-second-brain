@@ -701,6 +701,30 @@ class CliTests(unittest.TestCase):
         self.assertEqual(facts.get_fact(conn, keep)["status"], "active")
         self.assertEqual(self.run_cli(cfg, "fact", "move", str(keep))[0], 1)
 
+    def test_dashboard_carries_now_layer(self):
+        from brain import dashboard
+        cfg, conn = fresh_db()
+        self.assertEqual(dashboard._now(conn, cfg), {"enabled": False})
+        club = facts.get_or_create_topic(conn, "Клуб", "project")
+        facts.get_or_create_topic(conn, "Лендинг", "project", parent="Клуб")
+        facts.get_or_create_topic(conn, "Пустая", "area")
+        landing = facts.find_topic(conn, "лендинг")
+        facts.add_fact(conn, landing["id"], "task", "Проверить FAQ", "2026-11-26T00:00:00Z", "model")
+        noise = facts.add_fact(conn, club["id"], "state", "Коммит 266a777", "2026-11-26T00:00:00Z", "model")
+        conn.commit()
+        facts.set_status(conn, noise, "dropped")
+        now = dashboard._now(conn, cfg)
+        self.assertTrue(now["enabled"])
+        self.assertEqual([(t["name"], t["depth"], t["active"], t["total"]) for t in now["topics"]],
+                         [("Клуб", 0, 0, 1), ("Лендинг", 1, 1, 1)])
+        self.assertIn("Проверить FAQ", now["pages"]["Клуб"])
+        self.assertNotIn("266a777", now["pages"]["Клуб"])
+        self.assertIn("Проверить FAQ", now["open"])
+        self.assertTrue(now["overview"].startswith("# Обзор"))
+        page = dashboard.assemble()
+        self.assertIn('data-tab="now"', page)
+        self.assertIn("function renderNow", page)
+
     def test_knowledge_backfill_needs_scope(self):
         cfg, conn = fresh_db()
         rid = record(conn, "r1", "2026-11-26T00:00:00Z")
