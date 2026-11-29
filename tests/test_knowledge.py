@@ -126,6 +126,42 @@ class TopicTreeTests(unittest.TestCase):
         facts.merge_topics(self.conn, "Клуб Незаменимые", "Black Friday 2026")
         self.assertIsNone(facts.find_topic(self.conn, "black friday 2026")["parent_id"])
 
+    def test_set_kind_and_single_self(self):
+        self.assertIn("теперь self", facts.set_kind(self.conn, "Simple Claw", "self"))
+        with self.assertRaises(ValueError) as err:
+            facts.set_kind(self.conn, "Лендинг клуба", "self")
+        self.assertIn("слей их", str(err.exception))
+        with self.assertRaises(ValueError):
+            facts.set_kind(self.conn, "Лендинг клуба", "planet")
+        facts.set_kind(self.conn, "Black Friday 2026", "area")
+        self.assertEqual(facts.find_topic(self.conn, "black friday 2026")["kind"], "area")
+
+    def test_owner_person_topic_becomes_self(self):
+        person = facts.get_or_create_topic(self.conn, "Владилен Минин", "person")
+        me = facts.ensure_owner(self.conn, "Владилен Минин")
+        self.assertEqual((me["id"], me["kind"]), (person["id"], "self"))
+        self.assertEqual(facts.find_topic(self.conn, "я")["id"], person["id"])
+        # Есть «я» под другим именем — имя владельца становится её синонимом.
+        cfg, conn = fresh_db()
+        me = facts.get_or_create_topic(conn, "Я", "self")
+        facts.ensure_owner(conn, "Владилен")
+        self.assertEqual(facts.find_topic(conn, "владилен")["id"], me["id"])
+        prompt = facts.topics_prompt(conn, "Владилен")
+        self.assertTrue(prompt.startswith("Владелец базы — Владилен."))
+        self.assertIsNone(facts.ensure_owner(conn, "  "))
+
+    def test_move_fact(self):
+        fid = facts.add_fact(self.conn, self.club["id"], "state", "Расходы Владимира 38 500 ₽",
+                             "2026-11-26T00:00:00Z", "model")
+        self.conn.commit()
+        msg = facts.move_fact(self.conn, fid, "Владимир", "person")
+        self.assertIn("перенесён из «Клуб Незаменимые» в «Владимир»", msg)
+        self.assertEqual(facts.get_fact(self.conn, fid)["topic_id"], facts.find_topic(self.conn, "владимир")["id"])
+        self.assertEqual(facts.find_topic(self.conn, "владимир")["kind"], "person")
+        self.assertEqual(facts.search_facts(self.conn, "расходы владимира")[0]["topic_name"], "Владимир")
+        with self.assertRaises(ValueError):
+            facts.move_fact(self.conn, 999, "Клуб")
+
     def test_candidate_parent_is_cleaned(self):
         out = facts.clean_candidates([
             {"text": "Акция до 4 декабря", "type": "state", "topic": "BF 2026", "parent": "Клуб"},
@@ -255,6 +291,15 @@ class ExtractionTests(unittest.TestCase):
         inputs = [c[0][2] for c in chat.call_args_list]
         self.assertTrue(any("Проект: —\n" in text for text in inputs), inputs)
         self.assertTrue(any("Проект: club-landing\n" in text for text in inputs), inputs)
+
+    def test_owner_goes_into_prompt_and_self_topic(self):
+        self.cfg["knowledge"]["owner"] = "Владилен Минин"
+        facts.get_or_create_topic(self.conn, "Владилен Минин", "person")
+        self.conn.commit()
+        record(self.conn, "o1", "2026-11-27T10:00:00Z")
+        chat = self.summarize_with(card([]))
+        self.assertIn("Владелец базы — Владилен Минин.", chat.call_args[0][2])
+        self.assertEqual(facts.find_topic(self.conn, "я")["kind"], "self")
 
     def test_disabled_knowledge_keeps_old_prompt_and_queue(self):
         from brain.timeutil import now_iso
@@ -626,6 +671,16 @@ class CliTests(unittest.TestCase):
         code, out = self.run_cli(cfg, "topics", "parent", "клуб")
         self.assertEqual(code, 1)
         self.assertIn("нужно два имени", out)
+
+    def test_fact_move_and_status_and_topic_kind(self):
+        cfg, conn = fresh_db()
+        club = facts.get_or_create_topic(conn, "Клуб", "project")
+        fid = facts.add_fact(conn, club["id"], "state", "Расходы Владимира", "2026-11-26T00:00:00Z", "model")
+        conn.commit()
+        self.assertIn("перенесён", self.run_cli(cfg, "fact", "move", str(fid), "Владимир")[1])
+        self.assertIn("теперь person", self.run_cli(cfg, "topics", "kind", "владимир", "person")[1])
+        self.assertIn("выполнено", self.run_cli(cfg, "fact", "status", str(fid), "done")[1])
+        self.assertEqual(self.run_cli(cfg, "fact", "status", "999", "done")[0], 1)
 
     def test_knowledge_backfill_needs_scope(self):
         cfg, conn = fresh_db()

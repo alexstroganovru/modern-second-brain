@@ -1,4 +1,4 @@
-"""Командная строка: brain sync | search | recent | project | overview | topic | topics | knowledge | show | status | summarize | mcp."""
+"""Командная строка: brain sync | search | recent | project | overview | topic | topics | knowledge | fact | show | status | summarize | mcp."""
 from __future__ import annotations
 
 import argparse
@@ -99,6 +99,7 @@ def cmd_topics(args, cfg) -> int:
         "merge": (facts.merge_topics, "brain topics merge <откуда> <куда>"),
         "parent": (facts.set_parent, "brain topics parent <тема> <родитель> (родитель «-» — снять)"),
         "rename": (facts.rename_topic, "brain topics rename <тема> <новое имя>"),
+        "kind": (facts.set_kind, "brain topics kind <тема> <project|person|area|self>"),
     }
     if args.action in actions:
         func, usage = actions[args.action]
@@ -129,6 +130,19 @@ def cmd_knowledge(args, cfg) -> int:
     ids = [int(x) for x in args.ids.split(",") if x.strip()] if args.ids else None
     count = facts.mark_for_extraction(conn, days=args.days, ids=ids)
     print(f"отправлено на пересказ с извлечением фактов: {count}. Дальше — brain summarize или brain sync")
+    return 0
+
+
+def cmd_fact(args, cfg) -> int:
+    conn = db.connect(cfg["db_path"])
+    try:
+        if args.action == "move":
+            print(facts.move_fact(conn, args.id, args.value))
+        else:
+            print(facts.set_status(conn, args.id, args.value))
+    except ValueError as exc:
+        print(exc)
+        return 1
     return 0
 
 
@@ -250,8 +264,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_topic)
 
     s = sub.add_parser("topics", help="темы деревом; merge <откуда> <куда> — слить, parent <тема> <родитель> — "
-                                      "сделать частью, rename <тема> <имя> — переименовать")
-    s.add_argument("action", nargs="?", choices=("merge", "parent", "rename"))
+                                      "сделать частью, rename <тема> <имя> — переименовать, kind <тема> <вид> — сменить вид")
+    s.add_argument("action", nargs="?", choices=("merge", "parent", "rename", "kind"))
     s.add_argument("names", nargs="*")
     s.set_defaults(func=cmd_topics)
 
@@ -260,6 +274,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--days", type=int, help="backfill: записи не старше стольких дней")
     s.add_argument("--ids", help="backfill: номера записей через запятую")
     s.set_defaults(func=cmd_knowledge)
+
+    s = sub.add_parser("fact", help="move <№> <тема> — перенести факт; status <№> <done|cancelled|wrong> — сменить статус")
+    s.add_argument("action", choices=("move", "status"))
+    s.add_argument("id", type=int)
+    s.add_argument("value")
+    s.set_defaults(func=cmd_fact)
 
     s = sub.add_parser("show", help="показать запись целиком")
     s.add_argument("id", type=int)

@@ -264,6 +264,10 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
     knowledge = cfg.get("knowledge") or {}
     extract = bool(knowledge.get("enabled"))
     window = int(knowledge.get("window_days", 90))
+    owner = str(knowledge.get("owner") or "")
+    if extract and owner:
+        facts.ensure_owner(conn, owner)
+        conn.commit()
     # Свежее — первым; записи, на которых модель уже падала, — в конец очереди.
     rows = conn.execute(
         f"""SELECT * FROM records
@@ -277,7 +281,7 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
         if on_progress:
             on_progress(done + failed, len(rows), row["ai_title"] or row["title"])
         # Список тем — перед каждой записью: темы прошлой записи уже в нём.
-        topics_text = facts.topics_prompt(conn) if extract else ""
+        topics_text = facts.topics_prompt(conn, owner) if extract else ""
         # Для фактов — имя проекта по общему правилу: служебные папки чатов проектом не считаются.
         project = None
         if extract:

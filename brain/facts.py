@@ -132,6 +132,62 @@ def set_parent(conn: sqlite3.Connection, name: str, parent: Optional[str]) -> st
     return f"«{topic['name']}» теперь часть «{dst['name']}»"
 
 
+def set_kind(conn: sqlite3.Connection, name: str, kind: str) -> str:
+    """Сменить вид темы. Тема «я» на базу одна: вторую не завести, их можно слить."""
+    topic = find_topic(conn, name)
+    if topic is None:
+        raise ValueError(f"тема не найдена: {name}")
+    if kind not in KINDS:
+        raise ValueError("вид: одно из " + ", ".join(KINDS))
+    if kind == "self":
+        me = conn.execute("SELECT * FROM topics WHERE kind = 'self' AND id != ?", (topic["id"],)).fetchone()
+        if me is not None:
+            raise ValueError(f"тема «я» уже есть — «{me['name']}»; слей их: brain topics merge \"{topic['name']}\" "
+                             f"\"{me['name']}\"")
+    # «Я» ни в чью тему не входит.
+    conn.execute("UPDATE topics SET kind = ?, parent_id = CASE WHEN ? = 'self' THEN NULL ELSE parent_id END "
+                 "WHERE id = ?", (kind, kind, topic["id"]))
+    conn.commit()
+    return f"«{topic['name']}» теперь {kind}"
+
+
+def ensure_owner(conn: sqlite3.Connection, owner: str) -> Optional[sqlite3.Row]:
+    """Владелец базы — это тема «я»: его имя становится её синонимом, и факты о нём не уходят в тему
+    «человек». Если тема с его именем уже заведена как человек, она становится темой «я»."""
+    owner = " ".join(str(owner or "").split())
+    if not normalize(owner):
+        return None
+    me = conn.execute("SELECT * FROM topics WHERE kind = 'self' ORDER BY id LIMIT 1").fetchone()
+    named = find_topic(conn, owner)
+    if me is None and named is not None:
+        conn.execute("UPDATE topics SET kind = 'self', parent_id = NULL WHERE id = ?", (named["id"],))
+        me = get_topic(conn, named["id"])
+    elif me is None:
+        me = get_or_create_topic(conn, owner, "self")
+    elif named is None:
+        add_alias(conn, me["id"], owner)
+    add_alias(conn, me["id"], "я")
+    return me
+
+
+def move_fact(conn: sqlite3.Connection, fact_id, topic: str, kind: Optional[str] = None) -> str:
+    """Перенести факт в другую тему, если модель положила его не туда. Нет темы — заводится."""
+    try:
+        row = get_fact(conn, int(fact_id))
+    except (TypeError, ValueError):
+        row = None
+    if row is None:
+        raise ValueError(f"№{fact_id} нет")
+    if not normalize(topic):
+        raise ValueError("нужна тема, куда перенести")
+    old = get_topic(conn, row["topic_id"])
+    dst = get_or_create_topic(conn, topic, kind or "area")
+    conn.execute("UPDATE facts SET topic_id = ?, updated_at = ? WHERE id = ?", (dst["id"], now_iso(), row["id"]))
+    reindex_fact(conn, row["id"])
+    conn.commit()
+    return f"№{row['id']} ({row['text']}) перенесён из «{old['name'] if old else '?'}» в «{dst['name']}»"
+
+
 def rename_topic(conn: sqlite3.Connection, name: str, new_name: str) -> str:
     """Новое имя темы; старое остаётся синонимом."""
     topic = find_topic(conn, name)
@@ -177,12 +233,18 @@ def list_topics(conn: sqlite3.Connection) -> List[dict]:
     return out
 
 
-def topics_prompt(conn: sqlite3.Connection) -> str:
-    """Список тем для промпта извлечения деревом: модель берёт имя из него или называет новую тему."""
+def topics_prompt(conn: sqlite3.Connection, owner: str = "") -> str:
+    """Список тем для промпта извлечения деревом: модель берёт имя из него или называет новую тему.
+    owner — чья это база: факты о нём самом идут в тему «я», а не в тему-человека."""
     lines = [f"{'  ' * t['depth']}- {t['name']} ({t['kind']}; синонимы: {t['aliases']})" for t in list_topics(conn)]
+    head = ""
+    owner = " ".join(str(owner or "").split())
+    if owner:
+        head = (f"Владелец базы — {owner}. Всё о нём самом (кто он, его позиции, привычки, личные решения) — "
+                f"тема self «я», а не person. Другие люди с похожими именами — это другие люди.\n")
     if not lines:
-        return "Известных тем пока нет."
-    return "Известные темы (с отступом — части темы выше):\n" + "\n".join(lines)
+        return head + "Известных тем пока нет."
+    return head + "Известные темы (с отступом — части темы выше):\n" + "\n".join(lines)
 
 
 def get_fact(conn: sqlite3.Connection, fact_id: int) -> Optional[sqlite3.Row]:
