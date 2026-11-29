@@ -95,19 +95,25 @@ def cmd_topic(args, cfg) -> int:
 
 def cmd_topics(args, cfg) -> int:
     conn = db.connect(cfg["db_path"])
-    if args.action == "merge":
+    actions = {
+        "merge": (facts.merge_topics, "brain topics merge <откуда> <куда>"),
+        "parent": (facts.set_parent, "brain topics parent <тема> <родитель> (родитель «-» — снять)"),
+        "rename": (facts.rename_topic, "brain topics rename <тема> <новое имя>"),
+    }
+    if args.action in actions:
+        func, usage = actions[args.action]
         if len(args.names) != 2:
-            print("нужно две темы: brain topics merge <откуда> <куда>")
+            print(f"нужно два имени: {usage}")
             return 1
         try:
-            print(facts.merge_topics(conn, args.names[0], args.names[1]))
+            print(func(conn, args.names[0], args.names[1]))
         except ValueError as exc:
             print(exc)
             return 1
         return 0
     rows = facts.list_topics(conn)
     for t in rows:
-        print(f"{t['name']} — {t['kind']}, актуальных фактов {t['active']}; синонимы: {t['aliases']}")
+        print(f"{'    ' * t['depth']}{t['name']} — {t['kind']}, актуальных фактов {t['active']}; синонимы: {t['aliases']}")
     if not rows:
         print("тем пока нет")
     return 0
@@ -243,8 +249,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("name", help="имя темы или синоним")
     s.set_defaults(func=cmd_topic)
 
-    s = sub.add_parser("topics", help="список тем; merge <откуда> <куда> — слить две темы")
-    s.add_argument("action", nargs="?", choices=("merge",))
+    s = sub.add_parser("topics", help="темы деревом; merge <откуда> <куда> — слить, parent <тема> <родитель> — "
+                                      "сделать частью, rename <тема> <имя> — переименовать")
+    s.add_argument("action", nargs="?", choices=("merge", "parent", "rename"))
     s.add_argument("names", nargs="*")
     s.set_defaults(func=cmd_topics)
 

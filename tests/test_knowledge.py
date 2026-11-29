@@ -75,6 +75,65 @@ class TopicTests(unittest.TestCase):
         self.assertIn("незаменимые", facts.topics_prompt(self.conn))
 
 
+class TopicTreeTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.club = facts.get_or_create_topic(self.conn, "Клуб Незаменимые", "project")
+        self.landing = facts.get_or_create_topic(self.conn, "Лендинг клуба", "project", parent="клуб незаменимые")
+        self.bf = facts.get_or_create_topic(self.conn, "Black Friday 2026", "project", parent="Лендинг клуба")
+        self.other = facts.get_or_create_topic(self.conn, "Simple Claw", "project")
+        self.conn.commit()
+
+    def test_parent_is_set_on_creation_and_missing_parent_is_created(self):
+        self.assertEqual(self.landing["parent_id"], self.club["id"])
+        bot = facts.get_or_create_topic(self.conn, "Бот", "project", parent="Платформа")
+        platform = facts.find_topic(self.conn, "платформа")
+        self.assertEqual((bot["parent_id"], platform["kind"], platform["parent_id"]), (platform["id"], "project", None))
+        # Существующей теме родитель не меняется; родитель-тип или сама тема — не родитель.
+        again = facts.get_or_create_topic(self.conn, "Лендинг клуба", "project", parent="Simple Claw")
+        self.assertEqual(again["parent_id"], self.club["id"])
+        self.assertIsNone(facts.get_or_create_topic(self.conn, "Финансы", "area", parent="project")["parent_id"])
+
+    def test_root_subtree_family(self):
+        self.assertEqual(facts.root_of(self.conn, self.bf["id"]), self.club["id"])
+        self.assertEqual(facts.subtree_ids(self.conn, self.landing["id"]), [self.landing["id"], self.bf["id"]])
+        self.assertEqual(set(facts.family_ids(self.conn, self.bf["id"])),
+                         {self.club["id"], self.landing["id"], self.bf["id"]})
+        self.assertEqual(facts.family_ids(self.conn, self.other["id"]), [self.other["id"]])
+
+    def test_set_parent_rename_and_cycle(self):
+        self.assertIn("часть «Клуб Незаменимые»", facts.set_parent(self.conn, "simple claw", "Клуб Незаменимые"))
+        self.assertEqual(facts.root_of(self.conn, self.other["id"]), self.club["id"])
+        with self.assertRaises(ValueError):
+            facts.set_parent(self.conn, "Клуб Незаменимые", "Black Friday 2026")
+        self.assertIn("самостоятельная", facts.set_parent(self.conn, "simple claw", "-"))
+        self.assertIn("переименована", facts.rename_topic(self.conn, "Лендинг клуба", "Сайт клуба"))
+        self.assertEqual(facts.find_topic(self.conn, "лендинг клуба")["name"], "Сайт клуба")
+        with self.assertRaises(ValueError):
+            facts.rename_topic(self.conn, "Сайт клуба", "Simple Claw")
+
+    def test_tree_in_list_and_prompt(self):
+        names = [(t["name"], t["depth"]) for t in facts.list_topics(self.conn)]
+        self.assertEqual(names, [("Simple Claw", 0), ("Клуб Незаменимые", 0), ("Лендинг клуба", 1),
+                                 ("Black Friday 2026", 2)])
+        self.assertIn("\n  - Лендинг клуба (project", facts.topics_prompt(self.conn))
+        self.assertIn("\n    - Black Friday 2026 (project", facts.topics_prompt(self.conn))
+
+    def test_merge_moves_children(self):
+        facts.merge_topics(self.conn, "Лендинг клуба", "Клуб Незаменимые")
+        self.assertEqual(facts.find_topic(self.conn, "black friday 2026")["parent_id"], self.club["id"])
+        # Влить родителя в его же часть: часть встаёт на место родителя.
+        facts.merge_topics(self.conn, "Клуб Незаменимые", "Black Friday 2026")
+        self.assertIsNone(facts.find_topic(self.conn, "black friday 2026")["parent_id"])
+
+    def test_candidate_parent_is_cleaned(self):
+        out = facts.clean_candidates([
+            {"text": "Акция до 4 декабря", "type": "state", "topic": "BF 2026", "parent": "Клуб"},
+            {"text": "Цена", "type": "state", "topic": "Клуб", "parent": "клуб"},
+            {"text": "Цена", "type": "state", "topic": "Клуб", "parent": "state"}])
+        self.assertEqual([c["parent"] for c in out], ["Клуб", None, None])
+
+
 class FactStoreTests(unittest.TestCase):
     def setUp(self):
         self.cfg, self.conn = fresh_db()
@@ -173,7 +232,7 @@ class ExtractionTests(unittest.TestCase):
                                           "topic_kind": "project"}]))
         system, user = chat.call_args[0][1], chat.call_args[0][2]
         self.assertIn('"facts"', system)
-        self.assertIn("Известные темы:\n- Клуб", user)
+        self.assertIn("Известные темы (с отступом — части темы выше):\n- Клуб", user)
         row = self.conn.execute("SELECT * FROM fact_candidates").fetchone()
         self.assertEqual((row["record_id"], row["valid_from"], row["status"], row["text"]),
                          (rid, updated, "pending", "Цена клуба 7000"))
@@ -315,6 +374,31 @@ class ConsolidateTests(unittest.TestCase):
         self.run_with(ops({"candidate": 1, "op": "replace", "fact": foreign}))
         self.assertEqual(facts.get_fact(self.conn, foreign)["status"], "active")
         self.assertEqual(self.last_candidate()["result"], "add")
+
+    def test_fact_of_one_part_closes_task_of_another_part_of_same_tree(self):
+        bf = facts.get_or_create_topic(self.conn, "Black Friday 2026", "project", parent="Клуб")
+        landing = facts.get_or_create_topic(self.conn, "Лендинг клуба", "project", parent="Клуб")
+        task = facts.add_fact(self.conn, bf["id"], "task", "Запушить лендинг акции", "2026-11-25T00:00:00Z", "model")
+        self.conn.commit()
+        self.queue("Лендинг акции отправлен в main", "2026-11-26T00:00:00Z", topic="Лендинг клуба")
+        _, chat = self.run_with(ops({"candidate": 1, "op": "close", "fact": task}))
+        prompt = chat.call_args[0][2]
+        self.assertIn("Тема: Клуб (project)", prompt)
+        self.assertIn(f"№{task} [task] (Black Friday 2026) Запушить лендинг акции", prompt)
+        self.assertIn("1. [state] (Лендинг клуба) Лендинг акции отправлен в main", prompt)
+        self.assertEqual(facts.get_fact(self.conn, task)["status"], "done")
+        self.assertEqual(self.last_candidate()["result"], "close")
+
+    def test_parent_from_candidate_builds_the_tree(self):
+        rid = record(self.conn, "bf", "2026-11-26T00:00:00Z")
+        facts.queue_candidates(self.conn, rid, "2026-11-26T00:00:00Z", [dict(
+            text="Акция до 4 декабря", type="state", topic="Black Friday 2026", topic_kind="project",
+            said_by="me", due=None, parent="Клуб")])
+        self.conn.commit()
+        self.run_with(ops({"candidate": 1, "op": "add"}))
+        bf = facts.find_topic(self.conn, "black friday 2026")
+        self.assertEqual(bf["parent_id"], self.topic["id"])
+        self.assertEqual(self.conn.execute("SELECT topic_id FROM facts").fetchone()[0], bf["id"])
 
     def test_same_adds_source_without_new_fact(self):
         fid = self.fact("Цена клуба 5000", "2026-11-01T00:00:00Z")
@@ -458,6 +542,39 @@ class PagesTests(unittest.TestCase):
         self.assertIn(f"[№{old}] Цена 5000 — 2026-11-01, заменён → №{new}", text)
         self.assertIn(f"[id {rid}] Обсуждение цены — 2026-11-26", text)
 
+    def test_project_tree_on_pages(self):
+        landing = facts.get_or_create_topic(self.conn, "Лендинг", "project", parent="Клуб")
+        rid = record(self.conn, "r1", "2026-11-20T00:00:00Z")
+        rid2 = record(self.conn, "r2", "2026-11-21T00:00:00Z")
+        main = self.add(self.club, "state", "Клуб про автоматизацию", "2026-11-01T00:00:00Z", record_id=rid)
+        facts.add_source(self.conn, main, rid2, "2026-11-21T00:00:00Z")
+        self.add(self.club, "state", "Свежая мелочь", "2026-11-25T00:00:00Z")
+        self.add(landing, "task", "Проверить FAQ", "2026-11-26T00:00:00Z")
+        self.conn.commit()
+        overview = pages.overview(self.conn, self.cfg, now=NOW)
+        self.assertIn(f"**Клуб** (части: Лендинг) — [№{main}] Клуб про автоматизацию (2026-11-26)", overview)
+        self.assertNotIn("**Лендинг**", overview)
+        page = pages.topic_page(self.conn, self.cfg, "клуб", now=NOW)
+        self.assertIn("Части: Лендинг", page)
+        self.assertIn("] Лендинг: Проверить FAQ", page)
+        self.assertIn("Входит в: Клуб", pages.topic_page(self.conn, self.cfg, "лендинг", now=NOW))
+        self.assertIn("Проверить FAQ", pages.open_items_page(self.conn, self.cfg, topic="клуб", now=NOW))
+
+    def test_overdue_is_marked_and_shown_first(self):
+        self.add(self.club, "task", "Свежая задача", "2026-11-27T00:00:00Z")
+        self.add(self.club, "task", "Запустить акцию", "2026-08-01T00:00:00Z", due="2026-11-27")
+        self.add(self.club, "agreement", "Прислать сценарий", "2026-11-20T00:00:00Z", due="2026-11-30")
+        self.add(self.club, "state", "Акция идёт до 2026-11-01", "2026-10-01T00:00:00Z", due="2026-11-01")
+        page = pages.open_items_page(self.conn, self.cfg, now=NOW)
+        overdue = page.split("## Просрочено")[1].split("## Открытые")[0]
+        self.assertIn("Запустить акцию", overdue)
+        self.assertIn("срок 2026-11-27 — просрочено на 1 дн.", overdue)
+        self.assertNotIn("Прислать сценарий", overdue)
+        self.assertNotIn("Давно без движения", page)  # просроченное не прячется в «давно без движения»
+        overview = pages.overview(self.conn, self.cfg, now=NOW)
+        self.assertIn("Запустить акцию", overview)
+        self.assertNotIn("просрочено на 27", overview)  # у состояния срока «просрочено» не бывает
+
     def test_unknown_topic_suggests_similar(self):
         self.assertIn("Похожие: Клуб", pages.topic_page(self.conn, self.cfg, "клу", now=NOW))
         self.assertIn("Есть темы:", pages.topic_page(self.conn, self.cfg, "космос", now=NOW))
@@ -495,6 +612,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("влита", out)
         self.assertEqual(self.run_cli(cfg, "topics", "merge", "нет", "Клуб")[0], 1)
+
+    def test_topics_parent_and_rename(self):
+        cfg, conn = fresh_db()
+        facts.get_or_create_topic(conn, "Клуб", "project")
+        facts.get_or_create_topic(conn, "club-landing", "project")
+        conn.commit()
+        self.assertIn("часть «Клуб»", self.run_cli(cfg, "topics", "parent", "club-landing", "клуб")[1])
+        self.assertIn("переименована", self.run_cli(cfg, "topics", "rename", "club-landing", "Лендинг клуба")[1])
+        listing = self.run_cli(cfg, "topics")[1]
+        self.assertIn("Клуб — project", listing)
+        self.assertIn("\n    Лендинг клуба — project", listing)
+        code, out = self.run_cli(cfg, "topics", "parent", "клуб")
+        self.assertEqual(code, 1)
+        self.assertIn("нужно два имени", out)
 
     def test_knowledge_backfill_needs_scope(self):
         cfg, conn = fresh_db()
@@ -575,12 +706,45 @@ class RememberTests(unittest.TestCase):
         self.assertEqual(facts.find_topic(self.conn, "иван")["kind"], "person")
         for change, needle in (({"type_": "мысль"}, "type"), ({"due": "завтра"}, "due"),
                                ({"replaces": [999]}, "№999"), ({"text": " "}, "text"), ({"topic": ""}, "topic")):
-            args = dict(text="Факт", topic="Клуб", type_="state")
+            args = dict(text="Важный факт", topic="Клуб", type_="state")
             args.update(change)
             with self.assertRaises(ValueError) as err:
                 facts.remember(self.conn, **args)
             self.assertIn(needle, str(err.exception))
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM facts WHERE text = 'Факт'").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM facts WHERE text = 'Важный факт'").fetchone()[0], 0)
+        with self.assertRaises(ValueError) as err:
+            facts.remember(self.conn, "Что-то", "Клуб", "state")
+        self.assertIn("два слова", str(err.exception))
+
+    def test_remember_closes_only_inside_its_tree(self):
+        other = facts.get_or_create_topic(self.conn, "Simple Claw", "project")
+        call = facts.add_fact(self.conn, other["id"], "task", "Созвон с юристом", "2026-11-26T00:00:00Z", "model")
+        landing = facts.get_or_create_topic(self.conn, "Лендинг клуба", "project", parent="Клуб")
+        self.conn.commit()
+        with self.assertRaises(ValueError) as err:
+            facts.remember(self.conn, "Лендинг акции опубликован", "Клуб", "state", closes=[call])
+        self.assertIn("из темы «Simple Claw»", str(err.exception))
+        self.assertEqual(facts.get_fact(self.conn, call)["status"], "active")
+        # Часть того же клуба закрывает задачу клуба; новая часть с parent — тоже.
+        facts.remember(self.conn, "Цену подняли до 7000", "лендинг клуба", "state", closes=[self.task])
+        self.assertEqual(facts.get_fact(self.conn, self.task)["status"], "done")
+        facts.remember(self.conn, "Акция до 4 декабря", "Black Friday 2026", "state", parent="Клуб",
+                       replaces=[self.price])
+        bf = facts.find_topic(self.conn, "black friday 2026")
+        self.assertEqual(bf["parent_id"], self.club["id"])
+        self.assertEqual(landing["parent_id"], self.club["id"])
+
+    def test_wrong_replacement_brings_back_the_old_fact(self):
+        new = facts.add_fact(self.conn, self.club["id"], "state", "Цена клуба 9000", "2026-11-20T00:00:00Z", "model")
+        facts.change_status(self.conn, self.price, "replaced", replaced_by=new)
+        self.conn.commit()
+        msg = facts.set_status(self.conn, new, "wrong")
+        self.assertIn(f"Снова актуален №{self.price} (Цена клуба 5000)", msg)
+        old = facts.get_fact(self.conn, self.price)
+        self.assertEqual((old["status"], old["replaced_by"], old["closed_at"]), ("active", None, None))
+        found = [r["id"] for r in facts.search_facts(self.conn, "цена клуба")]
+        self.assertIn(self.price, found)
+        self.assertNotIn(new, found)
 
     def test_set_status(self):
         self.assertIn("помечено как ошибка", facts.set_status(self.conn, self.price, "wrong"))

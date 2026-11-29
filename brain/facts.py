@@ -55,9 +55,10 @@ def similar_topics(conn: sqlite3.Connection, name: str, limit: int = 10) -> List
 
 
 def get_or_create_topic(conn: sqlite3.Connection, name: str, kind: str = "area",
-                        now: Optional[str] = None) -> sqlite3.Row:
+                        now: Optional[str] = None, parent: Optional[str] = None) -> sqlite3.Row:
     """Тема по имени или синониму; не нашлась — создаётся. Тема «я» (self) на базу одна:
-    новое имя для неё становится синонимом."""
+    новое имя для неё становится синонимом. parent — тема, частью которой новая является
+    (лендинг — часть клуба); нет такой — заводится проектом. У существующей темы родитель не меняется."""
     kind = kind if kind in KINDS else "area"
     if kind == "self":
         row = conn.execute("SELECT * FROM topics WHERE kind = 'self' ORDER BY id LIMIT 1").fetchone()
@@ -68,25 +69,120 @@ def get_or_create_topic(conn: sqlite3.Connection, name: str, kind: str = "area",
     if row:
         return row
     title = " ".join(str(name or "").split()) or "Без темы"
-    cur = conn.execute("INSERT INTO topics (name, kind, created_at) VALUES (?, ?, ?)",
-                       (title, kind, now or now_iso()))
+    parent_id = None
+    if parent and kind != "self" and normalize(parent) not in (normalize(title), "", *TYPES, *KINDS):
+        parent_id = get_or_create_topic(conn, parent, "project", now)["id"]
+    cur = conn.execute("INSERT INTO topics (name, kind, created_at, parent_id) VALUES (?, ?, ?, ?)",
+                       (title, kind, now or now_iso(), parent_id))
     add_alias(conn, cur.lastrowid, title)
     return conn.execute("SELECT * FROM topics WHERE id = ?", (cur.lastrowid,)).fetchone()
 
 
+def get_topic(conn: sqlite3.Connection, topic_id: int) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM topics WHERE id = ?", (topic_id,)).fetchone()
+
+
+def root_of(conn: sqlite3.Connection, topic_id: int) -> int:
+    """Верхняя тема дерева: у «Black Friday 2026» → «Клуб»."""
+    seen = set()
+    row = get_topic(conn, topic_id)
+    while row is not None and row["parent_id"] and row["id"] not in seen:
+        seen.add(row["id"])
+        parent = get_topic(conn, row["parent_id"])
+        if parent is None:
+            break
+        row = parent
+    return row["id"] if row is not None else topic_id
+
+
+def subtree_ids(conn: sqlite3.Connection, topic_id: int) -> List[int]:
+    """Тема и все её части на любую глубину."""
+    out: List[int] = []
+    queue = [topic_id]
+    while queue:
+        tid = queue.pop(0)
+        if tid in out:
+            continue
+        out.append(tid)
+        queue += [r[0] for r in conn.execute("SELECT id FROM topics WHERE parent_id = ? ORDER BY name", (tid,))]
+    return out
+
+
+def family_ids(conn: sqlite3.Connection, topic_id: int) -> List[int]:
+    """Всё дерево, в которое входит тема: факт о лендинге может закрыть задачу акции того же клуба."""
+    return subtree_ids(conn, root_of(conn, topic_id))
+
+
+def set_parent(conn: sqlite3.Connection, name: str, parent: Optional[str]) -> str:
+    """Сделать тему частью другой; parent пустой или «-» — снова самостоятельная тема."""
+    topic = find_topic(conn, name)
+    if topic is None:
+        raise ValueError(f"тема не найдена: {name}")
+    if not parent or parent.strip() == "-":
+        conn.execute("UPDATE topics SET parent_id = NULL WHERE id = ?", (topic["id"],))
+        conn.commit()
+        return f"«{topic['name']}» теперь самостоятельная тема"
+    dst = find_topic(conn, parent)
+    if dst is None:
+        raise ValueError(f"тема не найдена: {parent}")
+    if dst["id"] in subtree_ids(conn, topic["id"]):
+        raise ValueError(f"«{dst['name']}» — это сама «{topic['name']}» или её часть")
+    conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (dst["id"], topic["id"]))
+    conn.commit()
+    return f"«{topic['name']}» теперь часть «{dst['name']}»"
+
+
+def rename_topic(conn: sqlite3.Connection, name: str, new_name: str) -> str:
+    """Новое имя темы; старое остаётся синонимом."""
+    topic = find_topic(conn, name)
+    title = " ".join(str(new_name or "").split())
+    if topic is None:
+        raise ValueError(f"тема не найдена: {name}")
+    if not normalize(title):
+        raise ValueError("нужно новое имя")
+    other = find_topic(conn, title)
+    if other is not None and other["id"] != topic["id"]:
+        raise ValueError(f"имя «{title}» уже у темы «{other['name']}» — их можно слить: brain topics merge")
+    conn.execute("UPDATE topics SET name = ? WHERE id = ?", (title, topic["id"]))
+    add_alias(conn, topic["id"], title)
+    for (fact_id,) in conn.execute("SELECT id FROM facts WHERE topic_id = ?", (topic["id"],)).fetchall():
+        reindex_fact(conn, fact_id)
+    conn.commit()
+    return f"«{topic['name']}» переименована в «{title}», старое имя осталось синонимом"
+
+
 def list_topics(conn: sqlite3.Connection) -> List[dict]:
-    rows = conn.execute(
-        """SELECT t.id, t.name, t.kind,
+    """Темы деревом: верхние по имени, под каждой — её части; depth — глубина вложенности."""
+    rows = [dict(r) for r in conn.execute(
+        """SELECT t.id, t.name, t.kind, t.parent_id,
                   (SELECT COUNT(*) FROM facts f WHERE f.topic_id = t.id AND f.status = 'active') AS active,
                   (SELECT GROUP_CONCAT(alias, ', ') FROM topic_aliases a WHERE a.topic_id = t.id) AS aliases
-           FROM topics t ORDER BY t.name""").fetchall()
-    return [dict(r) for r in rows]
+           FROM topics t ORDER BY t.name""").fetchall()]
+    ids = {r["id"] for r in rows}
+    children: dict = {}
+    for r in rows:
+        children.setdefault(r["parent_id"] if r["parent_id"] in ids else None, []).append(r)
+    out: List[dict] = []
+    placed = set()
+
+    def walk(parent, depth):
+        for r in children.get(parent, []):
+            if r["id"] not in placed:
+                placed.add(r["id"])
+                out.append(dict(r, depth=depth))
+                walk(r["id"], depth + 1)
+
+    walk(None, 0)
+    out += [dict(r, depth=0) for r in rows if r["id"] not in placed]  # кольцо родителей не теряет темы
+    return out
 
 
 def topics_prompt(conn: sqlite3.Connection) -> str:
-    """Список тем для промпта извлечения: модель берёт имя из него или называет новую тему."""
-    lines = [f"- {t['name']} ({t['kind']}; синонимы: {t['aliases']})" for t in list_topics(conn)]
-    return "Известные темы:\n" + "\n".join(lines) if lines else "Известных тем пока нет."
+    """Список тем для промпта извлечения деревом: модель берёт имя из него или называет новую тему."""
+    lines = [f"{'  ' * t['depth']}- {t['name']} ({t['kind']}; синонимы: {t['aliases']})" for t in list_topics(conn)]
+    if not lines:
+        return "Известных тем пока нет."
+    return "Известные темы (с отступом — части темы выше):\n" + "\n".join(lines)
 
 
 def get_fact(conn: sqlite3.Connection, fact_id: int) -> Optional[sqlite3.Row]:
@@ -158,6 +254,10 @@ def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
         raise ValueError("это одна и та же тема")
     moved = conn.execute("UPDATE facts SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"])).rowcount
     conn.execute("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
+    # Части source становятся частями target; если target сам был частью source — встаёт на её место.
+    if dst["parent_id"] == src["id"]:
+        conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (src["parent_id"], dst["id"]))
+    conn.execute("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id != ?", (dst["id"], src["id"], dst["id"]))
     conn.execute("DELETE FROM topics WHERE id = ?", (src["id"],))
     for (fact_id,) in conn.execute("SELECT id FROM facts WHERE topic_id = ?", (dst["id"],)).fetchall():
         reindex_fact(conn, fact_id)
@@ -183,8 +283,12 @@ def clean_candidates(raw) -> List[dict]:
             type_ = "state"
         kind = str(item.get("topic_kind") or "").strip()
         due = str(item.get("due") or "").strip()
+        parent = " ".join(str(item.get("parent") or "").split())
+        if normalize(parent) in (normalize(topic), "", *TYPES, *KINDS):
+            parent = ""
         out.append({"text": text[:500], "topic": topic[:120], "topic_kind": kind if kind in KINDS else "area",
-                    "type": type_, "said_by": said_by, "due": due if DATE.match(due) else None})
+                    "type": type_, "said_by": said_by, "due": due if DATE.match(due) else None,
+                    "parent": parent[:120] or None})
     return out
 
 
@@ -195,9 +299,11 @@ def queue_candidates(conn: sqlite3.Connection, record_id: int, valid_from: str, 
     count = 0
     for c in items:
         conn.execute(
-            """INSERT INTO fact_candidates (record_id, topic, topic_kind, type, text, said_by, due, valid_from)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (record_id, c["topic"], c["topic_kind"], c["type"], c["text"], c["said_by"], c["due"], valid_from))
+            """INSERT INTO fact_candidates (record_id, topic, topic_kind, type, text, said_by, due, valid_from,
+                   topic_parent)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (record_id, c["topic"], c["topic_kind"], c["type"], c["text"], c["said_by"], c["due"], valid_from,
+             c.get("parent")))
         count += 1
     return count
 
@@ -235,12 +341,13 @@ STATUS_DONE_WORDS = {"done": "выполнено", "cancelled": "отменен�
 
 def remember(conn: sqlite3.Connection, text, topic: str, type_: str, topic_kind: Optional[str] = None,
              due: Optional[str] = None, replaces: Iterable[int] = (), closes: Iterable[int] = (),
-             client: Optional[str] = None, now: Optional[str] = None) -> str:
+             client: Optional[str] = None, now: Optional[str] = None, parent: Optional[str] = None) -> str:
     """Факт со слов человека. Главнее вывода модели: фоновое сведение его не меняет.
-    Заменяемые и закрываемые номера выбирает ИИ, с которым человек говорит. Всё проверяется до записи."""
+    Заменяемые и закрываемые номера выбирает ИИ, с которым человек говорит. Всё проверяется до записи.
+    Заменить и закрыть можно только факты того же дерева тем: запись о клубе не закрывает задачу Simple Claw."""
     text = " ".join(str(text or "").split())
-    if not text:
-        raise ValueError("text: пустой факт")
+    if len(text.split()) < 2:
+        raise ValueError("text: нужен факт целой фразой, хотя бы два слова: «Цена клуба — 7000 ₽ в месяц»")
     if not " ".join(str(topic or "").split()):
         raise ValueError("topic: нужна тема — проект, человек, область или «я»")
     if type_ not in TYPES:
@@ -255,8 +362,16 @@ def remember(conn: sqlite3.Connection, text, topic: str, type_: str, topic_kind:
         if row is None or row["status"] != "active":
             raise ValueError(f"№{fact_id} нет или он уже не актуален — открой topic и возьми номер оттуда")
         targets[fact_id] = row
+    known = find_topic(conn, topic)
+    base = known if known is not None else (find_topic(conn, parent) if parent else None)
+    family = set(family_ids(conn, base["id"])) if base is not None else set()
+    for fact_id, row in targets.items():
+        if row["topic_id"] not in family:
+            owner = get_topic(conn, row["topic_id"])
+            raise ValueError(f"№{fact_id} из темы «{owner['name'] if owner else '?'}», а запись идёт в «{topic}». "
+                             f"Запиши факт в ту тему или закрой №{fact_id} через set_status")
     now = now or now_iso()
-    t = get_or_create_topic(conn, topic, topic_kind or "area", now)
+    t = get_or_create_topic(conn, topic, topic_kind or "area", now, parent=parent)
     new_id = add_fact(conn, t["id"], type_, text, now, "human", client=client, due=due, now=now)
     notes = [f"Записал №{new_id} в тему «{t['name']}»."]
     for fact_id in replaces:
@@ -280,5 +395,14 @@ def set_status(conn: sqlite3.Connection, fact_id, status: str, now: Optional[str
     if row is None:
         raise ValueError(f"№{fact_id} нет")
     change_status(conn, row["id"], status, now=now)
+    notes = [f"№{row['id']} ({row['text']}) — {STATUS_DONE_WORDS[status]}. Факт остаётся в истории."]
+    if status == "wrong":
+        # Ошибочный факт не мог ничего заменить: то, что он вытеснил, снова актуально.
+        for old in conn.execute("SELECT * FROM facts WHERE replaced_by = ? AND status = 'replaced'",
+                                (row["id"],)).fetchall():
+            conn.execute("""UPDATE facts SET status = 'active', replaced_by = NULL, closed_at = NULL, updated_at = ?
+                            WHERE id = ?""", (now or now_iso(), old["id"]))
+            reindex_fact(conn, old["id"])
+            notes.append(f"Снова актуален №{old['id']} ({old['text']}).")
     conn.commit()
-    return f"№{row['id']} ({row['text']}) — {STATUS_DONE_WORDS[status]}. Факт остаётся в истории."
+    return " ".join(notes)

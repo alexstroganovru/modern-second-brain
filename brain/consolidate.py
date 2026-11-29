@@ -1,6 +1,8 @@
-"""Сведение кандидатов в факты: короткий вызов модели на одну тему.
+"""Сведение кандидатов в факты: короткий вызов модели на одно дерево тем.
 
-Модель видит актуальные факты темы и новых кандидатов и выбирает операцию для каждого.
+Дерево — тема со всеми частями: клуб, его лендинг, платформа, акция. Модель видит актуальные факты
+всего дерева и новых кандидатов и выбирает операцию для каждого: так факт о лендинге может закрыть
+задачу акции.
 Правило времени и неприкосновенность фактов человека проверяет код, а не модель.
 Спека: docs/superpowers/specs/2026-11-28-knowledge-core-design.md.
 """
@@ -15,8 +17,9 @@ OPS = ("add", "replace", "close", "cancel", "same", "outdated")
 # Большой теме не нужно показывать всю историю: хватает фактов, которые упоминали последними.
 MAX_FACTS_IN_PROMPT = 150
 
-SYSTEM = """Ты ведёшь свод знаний человека о его делах по одной теме. Тебе дают актуальные факты темы
-и новых кандидатов из его записей (переписки, разговоров с ИИ, документов) с датами.
+SYSTEM = """Ты ведёшь свод знаний человека о его делах по одному проекту и его частям. Тебе дают
+актуальные факты (в скобках — часть проекта) и новых кандидатов из его записей (переписки, разговоров
+с ИИ, документов) с датами.
 Для каждого кандидата выбери одну операцию:
 - add — новое знание, среди актуальных фактов его нет;
 - replace — кандидат заменяет факт fact: значение поменялось, решение пересмотрели;
@@ -24,6 +27,10 @@ SYSTEM = """Ты ведёшь свод знаний человека о его �
 - cancel — кандидат говорит, что факт fact отменён и больше не действует;
 - same — кандидат повторяет факт fact другими словами;
 - outdated — кандидат старше факта fact, и тот его уже заменил.
+replace — только когда кандидат и факт говорят об одном и том же (одна цена, один срок, одно решение)
+и значение поменялось. Связанные, но разные утверждения — add. Сомневаешься — add.
+close — только когда кандидат прямо говорит, что это дело сделано: «лендинг опубликован в main»
+закрывает задачу «опубликовать лендинг» или факт «лендинг не запушен».
 Кандидаты одной пачки тоже повторяют и заменяют друг друга: тогда в fact укажи "c" и номер более
 раннего кандидата, например {"candidate": 3, "op": "same", "fact": "c1"}. Одно и то же знание,
 сказанное разными словами, — same, а не новый add.
@@ -32,16 +39,24 @@ SYSTEM = """Ты ведёшь свод знаний человека о его �
 {"ops": [{"candidate": 1, "op": "add"}, {"candidate": 2, "op": "replace", "fact": 214}]}"""
 
 
-def build_input(topic: sqlite3.Row, active: List[sqlite3.Row], candidates: List[sqlite3.Row]) -> str:
-    lines = [f"Тема: {topic['name']} ({topic['kind']})", "", "Актуальные факты:"]
+def build_input(topic: sqlite3.Row, active: List[sqlite3.Row], candidates: List[sqlite3.Row],
+                names: Optional[Dict[int, str]] = None) -> str:
+    """names — имена частей дерева по номеру темы; без них (одна тема) части не подписываются."""
+    names = names or {}
+    lines = [f"Тема: {topic['name']} ({topic['kind']})"]
+    if len(names) > 1:
+        lines.append("Части: " + ", ".join(n for tid, n in names.items() if tid != topic["id"]))
+    lines += ["", "Актуальные факты:"]
     for f in active:
         mark = " (от самого человека)" if f["author"] == "human" else ""
-        lines.append(f"№{f['id']} [{f['type']}] {f['text']} — {f['valid_from'][:10]}{mark}")
+        part = f" ({names[f['topic_id']]})" if len(names) > 1 and f["topic_id"] in names else ""
+        lines.append(f"№{f['id']} [{f['type']}]{part} {f['text']} — {f['valid_from'][:10]}{mark}")
     if not active:
         lines.append("нет")
     lines += ["", "Кандидаты:"]
     for index, c in enumerate(candidates, 1):
-        lines.append(f"{index}. [{c['type']}] {c['text']} — {c['valid_from'][:10]}")
+        part = f" ({names[c['topic_id']]})" if len(names) > 1 and c["topic_id"] in names else ""
+        lines.append(f"{index}. [{c['type']}]{part} {c['text']} — {c['valid_from'][:10]}")
     return "\n".join(lines)
 
 
@@ -75,14 +90,16 @@ def parse_ops(answer: str) -> Dict[int, Tuple[str, Target]]:
 
 
 def apply(conn: sqlite3.Connection, topic_id: int, cand: sqlite3.Row, op: str,
-          target_id: Optional[int]) -> Tuple[str, int]:
+          target_id: Optional[int], family: Optional[List[int]] = None) -> Tuple[str, int]:
     """Применяет операцию модели по правилам кода. Возвращает, что получилось на самом деле,
-    и номер факта, на который пришёлся кандидат (на него могут сослаться следующие кандидаты пачки)."""
+    и номер факта, на который пришёлся кандидат (на него могут сослаться следующие кандидаты пачки).
+    topic_id — тема самого кандидата; family — темы дерева, в пределах которого можно менять факты."""
+    family = family or [topic_id]
     target = None
     if target_id is not None:
         # Заменённый факт — ссылка на тот, что действует сейчас; для outdated цель берётся как есть.
         target = facts.get_fact(conn, target_id) if op == "outdated" else facts.current(conn, target_id)
-    if op != "add" and (target is None or target["topic_id"] != topic_id
+    if op != "add" and (target is None or target["topic_id"] not in family
                         or (op != "outdated" and target["status"] != "active")):
         op = "add"
     if op in ("replace", "close", "cancel") and cand["valid_from"] < target["valid_from"]:
@@ -111,12 +128,13 @@ def pending_count(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM fact_candidates WHERE status = 'pending'").fetchone()[0]
 
 
-def pending_by_topic(conn: sqlite3.Connection) -> Dict[int, List[sqlite3.Row]]:
-    """Кандидаты очереди по темам, внутри темы — от старых к новым. Новые темы создаются здесь."""
-    groups: Dict[int, List[sqlite3.Row]] = {}
+def pending_by_family(conn: sqlite3.Connection) -> Dict[int, List[dict]]:
+    """Кандидаты очереди по деревьям тем (ключ — верхняя тема), внутри — от старых к новым.
+    У каждого кандидата topic_id — его собственная тема; новые темы создаются здесь."""
+    groups: Dict[int, List[dict]] = {}
     for c in conn.execute("SELECT * FROM fact_candidates WHERE status = 'pending' ORDER BY valid_from, id").fetchall():
-        topic = facts.get_or_create_topic(conn, c["topic"], c["topic_kind"])
-        groups.setdefault(topic["id"], []).append(c)
+        topic = facts.get_or_create_topic(conn, c["topic"], c["topic_kind"], parent=c["topic_parent"])
+        groups.setdefault(facts.root_of(conn, topic["id"]), []).append(dict(c, topic_id=topic["id"]))
     conn.commit()
     return groups
 
@@ -128,20 +146,23 @@ def run(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print)
         return None
     knowledge = cfg["knowledge"]
     size = int(knowledge["batch_size"])
-    groups = pending_by_topic(conn)
-    # Сначала темы с самыми старыми кандидатами: свод догоняет историю по порядку.
+    groups = pending_by_family(conn)
+    # Сначала деревья с самыми старыми кандидатами: свод догоняет историю по порядку.
     order = sorted(groups, key=lambda tid: groups[tid][0]["valid_from"])[: int(knowledge["consolidate_limit"])]
     done = failed = 0
-    for topic_id in order:
-        topic = conn.execute("SELECT * FROM topics WHERE id = ?", (topic_id,)).fetchone()
-        candidates = groups[topic_id]
+    for root_id in order:
+        topic = facts.get_topic(conn, root_id)
+        family = facts.subtree_ids(conn, root_id)
+        names = {r["id"]: r["name"] for r in conn.execute(
+            f"SELECT id, name FROM topics WHERE id IN ({', '.join('?' * len(family))})", family)}
+        candidates = groups[root_id]
         for start in range(0, len(candidates), size):
             chunk = candidates[start:start + size]
             active = conn.execute(
-                """SELECT * FROM facts WHERE topic_id = ? AND status = 'active'
-                   ORDER BY last_mentioned_at DESC LIMIT ?""", (topic_id, MAX_FACTS_IN_PROMPT)).fetchall()
+                f"""SELECT * FROM facts WHERE topic_id IN ({', '.join('?' * len(family))}) AND status = 'active'
+                    ORDER BY last_mentioned_at DESC LIMIT ?""", (*family, MAX_FACTS_IN_PROMPT)).fetchall()
             try:
-                answer = summarize.chat(llm, SYSTEM, build_input(topic, active, chunk))
+                answer = summarize.chat(llm, SYSTEM, build_input(topic, active, chunk, names))
                 chosen = parse_ops(answer)
             except Exception as exc:
                 conn.executemany("UPDATE fact_candidates SET error = ? WHERE id = ?",
@@ -155,7 +176,7 @@ def run(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print)
                 op, target = chosen.get(index, ("add", None))
                 if isinstance(target, str):
                     target = placed.get(target)
-                result, fact_id = apply(conn, topic_id, cand, op, target)
+                result, fact_id = apply(conn, cand["topic_id"], cand, op, target, family)
                 placed[f"c{index}"] = fact_id
                 conn.execute("UPDATE fact_candidates SET status = 'applied', result = ?, error = NULL WHERE id = ?",
                              (result, cand["id"]))

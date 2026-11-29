@@ -83,11 +83,13 @@ CREATE TABLE IF NOT EXISTS source_cursor (
 
 -- Ядро знаний (docs/superpowers/specs/2026-11-28-knowledge-core-design.md).
 -- Тема — то, о чём знание; синонимы ищутся в нормализованном виде (facts.normalize).
+-- parent_id — тема, частью которой эта является: лендинг и платформа — части клуба.
 CREATE TABLE IF NOT EXISTS topics (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     kind TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    parent_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS topic_aliases (
     alias TEXT PRIMARY KEY,
@@ -127,6 +129,7 @@ CREATE TABLE IF NOT EXISTS fact_candidates (
     text TEXT NOT NULL,
     said_by TEXT NOT NULL DEFAULT 'me',
     due TEXT,
+    topic_parent TEXT,
     valid_from TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     result TEXT,
@@ -139,11 +142,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5 (text, topic, tokenize =
 
 
 def migrate(conn: sqlite3.Connection) -> None:
-    """Базы, созданные до колонки kind: все их записи — разговоры с ИИ."""
+    """Базы, созданные до колонки kind: все их записи — разговоры с ИИ.
+    Базы с ядром знаний до иерархии тем: темы без родителя."""
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(records)")}
     if "kind" not in columns:
         conn.execute("ALTER TABLE records ADD COLUMN kind TEXT NOT NULL DEFAULT 'dialog'")
         conn.commit()
+    for table, column in (("topics", "parent_id INTEGER"), ("fact_candidates", "topic_parent TEXT")):
+        if column.split()[0] not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            conn.commit()
 
 
 def connect(path: str) -> sqlite3.Connection:

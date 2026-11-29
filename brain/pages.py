@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
-from typing import List, Optional, Tuple
+from datetime import date, datetime, timedelta, timezone
+from typing import List, Optional, Sequence, Tuple
 
 from . import facts
 from .timeutil import age_days
@@ -35,6 +35,21 @@ def _facts(conn: sqlite3.Connection, where: str, params=(), order: str = "f.vali
         f"WHERE {where} ORDER BY {order}", params).fetchall()
 
 
+def _in(ids: Sequence[int]) -> str:
+    return ", ".join("?" * len(ids))
+
+
+def overdue_days(f, now: Optional[datetime]) -> int:
+    """На сколько дней просрочена открытая задача или договорённость; 0 — не просрочена или срока нет."""
+    if f["status"] != "active" or f["type"] not in OPEN_TYPES or not f["due"]:
+        return 0
+    try:
+        due = date.fromisoformat(f["due"])
+    except ValueError:
+        return 0
+    return max((_now(now).date() - due).days, 0)
+
+
 def origin(conn: sqlite3.Connection, f) -> str:
     if f["author"] == "human":
         return "ты" + (f" через {f['client']}" if f["client"] else "")
@@ -48,6 +63,9 @@ def fact_line(conn: sqlite3.Connection, f, now: Optional[datetime] = None, with_
     line += f"{f['text']} — {f['valid_from'][:10]}, {origin(conn, f)}"
     if f["due"]:
         line += f", срок {f['due']}"
+        late = overdue_days(f, now)
+        if late:
+            line += f" — просрочено на {late} дн."
     if f["type"] in OPEN_TYPES and f["status"] == "active":
         line += f", висит {int(age_days(f['valid_from'], _now(now)))} дн."
     if f["conflict_note"]:
@@ -56,7 +74,9 @@ def fact_line(conn: sqlite3.Connection, f, now: Optional[datetime] = None, with_
 
 
 def is_stale(f, now: Optional[datetime], stale_days: int) -> bool:
-    return f["type"] in STALE_TYPES and age_days(f["last_mentioned_at"], _now(now)) > stale_days
+    """Давно без упоминаний. Просроченное сюда не попадает: оно всегда на виду."""
+    return (f["type"] in STALE_TYPES and not overdue_days(f, now)
+            and age_days(f["last_mentioned_at"], _now(now)) > stale_days)
 
 
 def open_sorted(rows) -> list:
@@ -83,14 +103,26 @@ def not_found(conn: sqlite3.Connection, name: str) -> str:
 
 
 def project_lines(conn: sqlite3.Connection) -> List[str]:
+    """Верхние проекты с частями. Главный факт — состояние или решение самого проекта, о котором
+    больше всего записей, а не просто самое свежее."""
     out = []
-    for t in conn.execute(
-            """SELECT t.id, t.name, MAX(f.valid_from) AS latest FROM topics t JOIN facts f ON f.topic_id = t.id
-               WHERE t.kind = 'project' AND f.status = 'active' GROUP BY t.id ORDER BY latest DESC""").fetchall():
-        head = _facts(conn, "f.topic_id = ? AND f.status = 'active' AND f.type IN ('state', 'decision')", (t["id"],))
-        text = f"[№{head[0]['id']}] {head[0]['text']}" if head else "только задачи и идеи — см. topic"
-        out.append(f"**{t['name']}** — {text} ({t['latest'][:10]})")
-    return out
+    for t in conn.execute("SELECT * FROM topics WHERE parent_id IS NULL OR parent_id NOT IN (SELECT id FROM topics)"):
+        tree = facts.subtree_ids(conn, t["id"])
+        kinds = {r[0] for r in conn.execute(f"SELECT kind FROM topics WHERE id IN ({_in(tree)})", tree)}
+        latest = conn.execute(f"SELECT MAX(valid_from) FROM facts WHERE status = 'active' AND topic_id IN ({_in(tree)})",
+                              tree).fetchone()[0]
+        if "project" not in kinds or latest is None:
+            continue
+        head = conn.execute(
+            f"""SELECT f.*, (SELECT COUNT(*) FROM fact_sources s WHERE s.fact_id = f.id) AS sources FROM facts f
+                WHERE f.topic_id IN ({_in(tree)}) AND f.status = 'active' AND f.type IN ('state', 'decision')
+                ORDER BY f.topic_id != ?, sources DESC, f.valid_from DESC LIMIT 1""", (*tree, t["id"])).fetchone()
+        parts = [r[0] for r in conn.execute(f"SELECT name FROM topics WHERE parent_id = ? ORDER BY name", (t["id"],))]
+        name = f"**{t['name']}**" + (f" (части: {', '.join(parts)})" if parts else "")
+        text = f"[№{head['id']}] {head['text']}" if head else "только задачи и идеи — см. topic"
+        out.append((latest, f"{name} — {text} ({latest[:10]})"))
+    out.sort(key=lambda item: item[0], reverse=True)
+    return [line for _, line in out]
 
 
 def changes(conn: sqlite3.Connection, now: Optional[datetime] = None, days: int = CHANGES_DAYS) -> List[str]:
@@ -126,7 +158,7 @@ def overview(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None
     if not active:
         return ("# Обзор\n\nСвод пока пуст: фактов нет. Они появятся после пересказа свежих записей "
                 "или когда пользователь попросит что-то запомнить. Пока ищи в архиве: search, recent, project.")
-    fresh = [f for f in active if not is_stale(f, now, stale_days)]
+    fresh = [f for f in active if not is_stale(f, now, stale_days)]  # просроченное is_stale не прячет
     me = [f for f in active if f["topic_kind"] == "self"]
     lines = ["# Обзор", "", "Что верно сейчас по делам пользователя. [№N] — номер факта, id N — запись архива "
              "для get_record. Подробнее по теме — topic, всё открытое — open_items, идеи — ideas."]
@@ -148,25 +180,37 @@ def topic_page(conn: sqlite3.Connection, cfg: dict, name: str, now: Optional[dat
     if topic is None:
         return not_found(conn, name)
     stale_days = int(cfg["knowledge"]["stale_days"])
+    tree = facts.subtree_ids(conn, topic["id"])  # страница проекта показывает и его части
     aliases = [r[0] for r in conn.execute("SELECT alias FROM topic_aliases WHERE topic_id = ? ORDER BY alias",
                                           (topic["id"],))]
     lines = [f"# {topic['name']}", f"Вид: {KIND_WORDS.get(topic['kind'], topic['kind'])}; синонимы: {', '.join(aliases)}"]
-    active = _facts(conn, "f.topic_id = ? AND f.status = 'active'", (topic["id"],))
+    parent = facts.get_topic(conn, topic["parent_id"]) if topic["parent_id"] else None
+    if parent is not None:
+        lines.append(f"Входит в: {parent['name']}")
+    parts = [r[0] for r in conn.execute("SELECT name FROM topics WHERE parent_id = ? ORDER BY name", (topic["id"],))]
+    if parts:
+        lines.append(f"Части: {', '.join(parts)} — их факты ниже с пометкой части")
+    active = _facts(conn, f"f.topic_id IN ({_in(tree)}) AND f.status = 'active'", tree)
+
+    def line(f):
+        return fact_line(conn, f, now, with_topic=f["topic_id"] != topic["id"])
+
     for type_ in facts.TYPES:
         rows = [f for f in active if f["type"] == type_]
         if type_ in OPEN_TYPES:
             rows = open_sorted(rows)
         lines += section(TYPE_TITLES[type_], [
-            fact_line(conn, f, now) + (" — давно без движения" if is_stale(f, now, stale_days) else "") for f in rows])
-    history = _facts(conn, "f.topic_id = ? AND f.status != 'active'", (topic["id"],),
+            line(f) + (" — давно без движения" if is_stale(f, now, stale_days) else "") for f in rows])
+    history = _facts(conn, f"f.topic_id IN ({_in(tree)}) AND f.status != 'active'", tree,
                      "COALESCE(f.closed_at, f.updated_at) DESC")
     lines += section("История", [
-        f"[№{f['id']}] {f['text']} — {f['valid_from'][:10]}, {STATUS_WORDS.get(f['status'], f['status'])}"
+        f"[№{f['id']}] " + (f"{f['topic_name']}: " if f["topic_id"] != topic["id"] else "")
+        + f"{f['text']} — {f['valid_from'][:10]}, {STATUS_WORDS.get(f['status'], f['status'])}"
         + (f" → №{f['replaced_by']}" if f["replaced_by"] else "") for f in history], 20, "старше не показано")
     records = conn.execute(
-        """SELECT DISTINCT r.id, COALESCE(r.ai_title, r.title) AS title, r.updated_at
+        f"""SELECT DISTINCT r.id, COALESCE(r.ai_title, r.title) AS title, r.updated_at
            FROM fact_sources s JOIN facts f ON f.id = s.fact_id JOIN records r ON r.id = s.record_id
-           WHERE f.topic_id = ? ORDER BY r.updated_at DESC LIMIT 5""", (topic["id"],)).fetchall()
+           WHERE f.topic_id IN ({_in(tree)}) ORDER BY r.updated_at DESC LIMIT 5""", tree).fetchall()
     lines += section("Последние записи архива", [f"[id {r['id']}] {r['title']} — {r['updated_at'][:10]}" for r in records])
     if not active and not history:
         lines.append("\nФактов по теме нет.")
@@ -180,13 +224,16 @@ def open_items_page(conn: sqlite3.Connection, cfg: dict, topic: Optional[str] = 
         t = facts.find_topic(conn, topic)
         if t is None:
             return not_found(conn, topic)
-        where += " AND f.topic_id = ?"
-        params.append(t["id"])
+        tree = facts.subtree_ids(conn, t["id"])
+        where += f" AND f.topic_id IN ({_in(tree)})"
+        params += tree
         title += f": {t['name']}"
     stale_days = int(cfg["knowledge"]["stale_days"])
     rows = open_sorted(_facts(conn, where, params))
     lines = [f"# {title}"]
-    lines += section("Открытые", [fact_line(conn, f, now, True) for f in rows if not is_stale(f, now, stale_days)])
+    lines += section("Просрочено", [fact_line(conn, f, now, True) for f in rows if overdue_days(f, now)])
+    lines += section("Открытые", [fact_line(conn, f, now, True) for f in rows
+                                  if not overdue_days(f, now) and not is_stale(f, now, stale_days)])
     lines += section("Давно без движения", [fact_line(conn, f, now, True) for f in rows if is_stale(f, now, stale_days)])
     if len(lines) == 1:
         lines.append("\nОткрытых задач и договорённостей нет.")
@@ -200,8 +247,9 @@ def ideas_page(conn: sqlite3.Connection, cfg: dict, topic: Optional[str] = None,
         t = facts.find_topic(conn, topic)
         if t is None:
             return not_found(conn, topic)
-        where += " AND f.topic_id = ?"
-        params.append(t["id"])
+        tree = facts.subtree_ids(conn, t["id"])
+        where += f" AND f.topic_id IN ({_in(tree)})"
+        params += tree
     lines, current_topic = ["# Идеи"], None
     for f in _facts(conn, where, params, "t.name, f.valid_from DESC"):
         if f["topic_name"] != current_topic:
