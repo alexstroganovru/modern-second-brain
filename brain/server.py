@@ -167,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
         conn = self.app.connect()
         try:
             if method == "GET" and path == "/api/home":
-                return views.home(conn, self.app.cfg)
+                return views.home(conn, self.app.cfg, similar=self.app.similar)
             if method == "GET" and path == "/api/status":
                 return views.sync_state(conn, self.app.cfg)
             if method == "GET" and path == "/api/search":
@@ -298,6 +298,12 @@ def serve(cfg: dict, port: int = DEFAULT_PORT, open_browser: bool = False, dev: 
               file=sys.stderr)
         return 1
     httpd, app = make_server(cfg, port, dist=dist, dev=dev)
+    # Темы по всей базе — до открытия браузера: первый экран сразу с темами недели, карточка без ожидания.
+    conn = app.connect()
+    try:
+        app.similar.refresh(conn, cfg)
+    finally:
+        conn.close()
     path = write_state(cfg, app.port, app.token)
     url = open_url(app.port, app.token)
     print(f"Панель: {url}\nОстановить: Ctrl+C", flush=True)

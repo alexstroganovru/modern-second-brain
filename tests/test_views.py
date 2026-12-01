@@ -275,5 +275,31 @@ class StatusViewTests(unittest.TestCase):
                 views.set_status(self.conn, self.ids["open"], status)
 
 
+class WeekTopicsTests(unittest.TestCase):
+    """У недельных записей девять тем: общая для всей базы и восемь редких. Общая не должна вытеснять редкие."""
+
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        for i in range(10):
+            rid = record(self.conn, f"old{i}", "2026-10-01T10:00:00Z", title=f"Старая {i}")
+            card(self.conn, rid, keywords=f"общее, старое{i}")
+        rare = ", ".join(f"тема{k}" for k in range(1, 9))
+        for ext in ("w1", "w2"):
+            rid = record(self.conn, ext, "2026-11-27T10:00:00Z", title="Неделя")
+            card(self.conn, rid, keywords="общее, " + rare)
+        self.similar = views.Similar()
+        self.similar.refresh(self.conn, self.cfg)
+
+    def test_common_topic_gives_way_to_rare_ones(self):
+        week = views.week_topics(self.conn, self.cfg, NOW, self.similar.current())
+        self.assertEqual(len(week), 7)
+        self.assertTrue(all(t.startswith("тема") for t in week), week)
+        # Без готового расчёта тем — простой подсчёт ключевых слов, общая тема в нём есть.
+        self.assertIn("общее", views.week_topics(self.conn, self.cfg, NOW))
+
+    def test_home_uses_ready_topics(self):
+        self.assertNotIn("общее", views.home(self.conn, self.cfg, NOW, self.similar)["week_topics"])
+
+
 if __name__ == "__main__":
     unittest.main()

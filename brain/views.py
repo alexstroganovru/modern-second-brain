@@ -131,14 +131,22 @@ def sources(conn: sqlite3.Connection, now: Optional[datetime] = None) -> List[di
             for m in connectors.registry()]
 
 
-def week_topics(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None) -> List[str]:
-    """Темы недели: ключевые слова карточек, которые встретились в записях недели хотя бы дважды."""
+def week_topics(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None,
+                known: Optional[topics.Topics] = None) -> List[str]:
+    """Темы недели: темы, которые встретились в записях недели хотя бы дважды.
+    С готовым расчётом тем (known) — как в прежней панели: у каждой записи берём только её самые редкие
+    темы, поэтому общие слова вроде «Claude Code» не вытесняют конкретные. Без него — все ключевые слова."""
+    since = _since(WORK_DAYS, now)
+    if known is not None:
+        shown = Counter(t for (rid,) in conn.execute("SELECT id FROM records WHERE updated_at > ?", (since,))
+                        for t in known.shown.get(rid, []))
+        return [t for t, c in shown.most_common(WEEK_TOPICS) if c >= 2]
     banned = {topics.normalize(s) for s in (cfg.get("topic_stopwords") or ())}
     count: Counter = Counter()
     display: Dict[str, str] = {}
     for r in conn.execute(
             """SELECT keywords, COALESCE(ai_title, title) AS title FROM records
-               WHERE updated_at > ? AND keywords IS NOT NULL AND keywords != ''""", (_since(WORK_DAYS, now),)):
+               WHERE updated_at > ? AND keywords IS NOT NULL AND keywords != ''""", (since,)):
         for key, word in topics.record_topics(r["keywords"], r["title"]):
             if key not in banned:
                 count[key] += 1
@@ -162,7 +170,8 @@ def sync_state(conn: sqlite3.Connection, cfg: dict) -> dict:
     return {"state": state, "finished_at": st.get("finished_at"), "progress": st.get("progress"), "errors": errors}
 
 
-def home(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None) -> dict:
+def home(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None,
+         similar: Optional["Similar"] = None) -> dict:
     changed = pages.change_items(conn, now)
     stats = topic_stats(conn)
     return {
@@ -173,7 +182,7 @@ def home(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None) ->
         "work": work(conn, now),
         "weekly": weekly(conn, now),
         "sources": sources(conn, now),
-        "week_topics": week_topics(conn, cfg, now),
+        "week_topics": week_topics(conn, cfg, now, similar.current() if similar is not None else None),
         "fact_types": fact_types(conn),
         "topics": stats,
         "sync": sync_state(conn, cfg),
@@ -199,21 +208,30 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, atom_type: Optional[
 
 
 class Similar:
-    """Похожие записи. Общий расчёт тем (topics.build) дорогой, поэтому держим его, пока записи не менялись."""
+    """Темы и похожие записи по всей базе (topics.build). Расчёт дорогой — секунды на тысячах записей,
+    поэтому держим результат, пока записи не менялись."""
 
     def __init__(self) -> None:
         self.stamp = None
-        self.topics = None
+        self.topics: Optional[topics.Topics] = None
         self.lock = threading.Lock()
 
-    def of(self, conn: sqlite3.Connection, cfg: dict, rid: int) -> List[dict]:
+    def refresh(self, conn: sqlite3.Connection, cfg: dict) -> topics.Topics:
+        """Свежий расчёт: пересчитываем, только если записи изменились."""
         stamp = tuple(conn.execute("SELECT COUNT(*), MAX(updated_at), MAX(summarized_at) FROM records").fetchone())
         with self.lock:
-            if stamp != self.stamp:
+            if stamp != self.stamp or self.topics is None:
                 rows = conn.execute("SELECT id, keywords, COALESCE(ai_title, title) FROM records").fetchall()
                 self.topics = topics.build(((r[0], r[1], r[2]) for r in rows), stop=cfg.get("topic_stopwords") or ())
                 self.stamp = stamp
-            near = list(self.topics.neighbors.get(rid, []))
+            return self.topics
+
+    def current(self) -> Optional[topics.Topics]:
+        """Последний готовый расчёт без проверки свежести — для того, что не должно ждать пересчёта."""
+        return self.topics
+
+    def of(self, conn: sqlite3.Connection, cfg: dict, rid: int) -> List[dict]:
+        near = list(self.refresh(conn, cfg).neighbors.get(rid, []))
         out = []
         for other, score in near:
             r = conn.execute("SELECT id, source, COALESCE(ai_title, title) AS title, updated_at FROM records "
