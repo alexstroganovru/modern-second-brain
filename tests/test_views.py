@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from brain import config, db, facts, pages, projects  # noqa: E402
+from brain import search as search_mod  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
@@ -115,6 +116,34 @@ class ReopenTests(unittest.TestCase):
         for fact_id in (active, wrong, 999, "abc"):
             with self.assertRaises(ValueError):
                 facts.reopen(self.conn, fact_id)
+
+
+class SearchAtomTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.ids, self.a, self.b = seed(self.conn)
+
+    def test_result_carries_the_knowledge_that_matched(self):
+        found = search_mod.search(self.conn, "субтитры", now=NOW)
+        self.assertEqual([r["id"] for r in found], [self.a])
+        self.assertEqual(found[0]["atom"], {"type": "decision", "text": "Субтитры вшиваем через ffmpeg"})
+
+    def test_record_found_by_title_has_no_atom_when_nothing_matched_in_knowledge(self):
+        found = search_mod.search(self.conn, "лендинга", now=NOW)
+        self.assertEqual([(r["id"], r["atom"]) for r in found], [(self.b, None)])
+
+    def test_type_filter_keeps_records_with_that_kind_of_knowledge(self):
+        found = search_mod.search(self.conn, "субтитры", atom_type="todo", now=NOW)
+        self.assertEqual([(r["id"], r["atom"]) for r in found],
+                         [(self.a, {"type": "todo", "text": "Проверить шрифт на телефоне"})])
+        self.assertEqual(search_mod.search(self.conn, "субтитры", atom_type="command", now=NOW), [])
+
+    def test_best_atom_prefers_more_matching_words(self):
+        atoms = "[fact] Шрифт Golos\n[fact] Шрифт Golos на телефоне"
+        self.assertEqual(search_mod.best_atom(atoms, ["шрифт", "телефон"]),
+                         {"type": "fact", "text": "Шрифт Golos на телефоне"})
+        self.assertIsNone(search_mod.best_atom(atoms, ["субтит"]))
+        self.assertIsNone(search_mod.best_atom(None, ["шрифт"]))
 
 
 if __name__ == "__main__":
