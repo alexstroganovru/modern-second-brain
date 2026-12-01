@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Home } from "./api";
+import { api, ApiError, type Fact, type Home } from "./api";
+import { Activity } from "./components/Activity";
+import { AttentionCard } from "./components/AttentionCard";
+import { ChangesCard } from "./components/ChangesCard";
+import { HowItWorks, type HowState } from "./components/HowItWorks";
 import { StatStrip } from "./components/StatStrip";
+import { Toast, type ToastState } from "./components/Toast";
 import { TopBar } from "./components/TopBar";
 
 export type AttTab = "overdue" | "open" | "stale" | "priorities";
@@ -23,6 +28,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<AttTab>("overdue");
   const picked = useRef(false);
+  const [how, setHow] = useState<HowState>({ open: false, step: null });
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const closeToast = useCallback(() => setToast(null), []);
 
   const load = useCallback(async () => {
     try {
@@ -63,17 +71,54 @@ export function App() {
     return () => clearInterval(id);
   }, [error, finished, load]);
 
+  // «Готово»: задача сразу уходит из списка; не получилось — возвращаем и говорим об этом.
+  const closeTask = async (fact: Fact) => {
+    const without = (list: Fact[]) => list.filter((f) => f.id !== fact.id);
+    setHome((h) => h && {
+      ...h, attention: { ...h.attention, overdue: without(h.attention.overdue), open: without(h.attention.open), stale: without(h.attention.stale) },
+    });
+    try {
+      await api.setStatus(fact.id, "done");
+      setToast({
+        text: "Задача закрыта",
+        action: {
+          label: "Вернуть",
+          run: () => {
+            api.setStatus(fact.id, "active").catch((e) => setToast({ text: `Не получилось вернуть задачу: ${message(e)}` })).finally(() => void load());
+          },
+        },
+      });
+    } catch (e) {
+      setToast({ text: `Не получилось закрыть задачу: ${message(e)}` });
+      void load();
+    }
+  };
+  const toChanges = () => document.getElementById("changes")?.scrollIntoView({ behavior: "smooth", block: "center" });
+
   return (
     <>
-      <TopBar sync={home?.sync ?? null} onSync={() => undefined} />
+      <TopBar sync={home?.sync ?? null} onSync={() => setHow({ open: true, step: "sources" })} />
       <main className="wrap">
         {error && <p className="banner" role="alert">{error}</p>}
         {home ? (
-          <StatStrip home={home} tab={tab} onTab={setTab} onWeek={() => undefined} />
+          <>
+            <StatStrip home={home} tab={tab} onTab={setTab} onWeek={toChanges} />
+            <div className="section rise">
+              <div className="sec-head"><h2>Сейчас</h2></div>
+              <div className="grid cols-2-1">
+                <AttentionCard attention={home.attention} tab={tab} onTab={setTab} onDone={closeTask} />
+                <ChangesCard changes={home.changes} />
+              </div>
+            </div>
+            <Activity home={home} />
+            <HowItWorks home={home} open={how.open} step={how.step} onChange={setHow} />
+            <footer />
+          </>
         ) : (
           !error && <Skeleton />
         )}
       </main>
+      {toast && <Toast {...toast} onClose={closeToast} />}
     </>
   );
 }
