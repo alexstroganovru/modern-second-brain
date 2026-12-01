@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import config, db, facts, pages, projects  # noqa: E402
+from brain import config, db, facts, pages, projects, views  # noqa: E402
 from brain import search as search_mod  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
@@ -144,6 +144,59 @@ class SearchAtomTests(unittest.TestCase):
                          {"type": "fact", "text": "Шрифт Golos на телефоне"})
         self.assertIsNone(search_mod.best_atom(atoms, ["субтит"]))
         self.assertIsNone(search_mod.best_atom(None, ["шрифт"]))
+
+
+class HomeTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.ids, self.a, self.b = seed(self.conn)
+        self.home = views.home(self.conn, self.cfg, NOW)
+
+    def test_counts(self):
+        counts = self.home["counts"]
+        self.assertEqual((counts["records"], counts["knowledge"], counts["facts"], counts["topics"]), (2, 3, 4, 1))
+        self.assertEqual(counts["sources_on"], 1)
+        self.assertGreaterEqual(counts["sources_all"], 9)
+
+    def test_attention_splits_overdue_open_and_priorities(self):
+        att = self.home["attention"]
+        self.assertEqual([f["id"] for f in att["overdue"]], [self.ids["overdue"]])
+        self.assertEqual(att["overdue"][0], {
+            "id": self.ids["overdue"], "topic": "Клуб", "type": "task", "text": "Выложить пост",
+            "valid_from": "2026-11-20T10:00:00Z", "due": "2026-11-25", "overdue_days": 3, "age_days": 8,
+            "records": [self.a]})
+        self.assertEqual([f["id"] for f in att["open"]], [self.ids["open"]])
+        self.assertEqual(att["stale"], [])
+        self.assertEqual([f["id"] for f in att["priorities"]], [self.ids["priority"]])
+
+    def test_task_without_mentions_for_long_goes_to_stale(self):
+        old = facts.add_fact(self.conn, facts.find_topic(self.conn, "Клуб")["id"], "task", "Старое дело",
+                             "2026-09-01T10:00:00Z", "model")
+        self.conn.commit()
+        att = views.home(self.conn, self.cfg, NOW)["attention"]
+        self.assertEqual([f["id"] for f in att["stale"]], [old])
+        self.assertNotIn(old, [f["id"] for f in att["open"]])
+
+    def test_changes_work_and_weekly(self):
+        self.assertEqual(self.home["changes"]["total"], 1)
+        self.assertEqual(self.home["changes"]["items"][0]["kind"], "decision")
+        self.assertEqual(self.home["work"], {"records": 2, "projects": 1, "items": [
+            {"key": "club-landing", "name": "club-landing", "count": 2, "last_title": "Субтитры для рилса"}]})
+        weekly = self.home["weekly"]
+        self.assertEqual(len(weekly), 12)
+        self.assertEqual(weekly[-1], {"week": "2026-11-23", "count": 2})
+        self.assertEqual(sum(w["count"] for w in weekly), 2)
+
+    def test_sources_topics_and_types(self):
+        codex = next(s for s in self.home["sources"] if s["source"] == "codex")
+        self.assertEqual((codex["records"], codex["week"], codex["error"]), (2, 2, None))
+        self.assertEqual(self.home["week_topics"], ["рилс"])
+        self.assertEqual(self.home["fact_types"], [
+            {"type": "decision", "title": "Решения", "count": 1}, {"type": "task", "title": "Задачи", "count": 2},
+            {"type": "priority", "title": "Приоритеты", "count": 1}])
+        self.assertEqual(self.home["topics"], {"total": 1, "kinds": {"project": 1},
+                                               "top": [{"name": "Клуб", "kind": "project", "total": 4}]})
+        self.assertEqual(self.home["sync"], {"state": "none", "finished_at": None, "progress": None, "errors": []})
 
 
 if __name__ == "__main__":
