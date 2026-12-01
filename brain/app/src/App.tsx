@@ -4,6 +4,8 @@ import { Activity } from "./components/Activity";
 import { AttentionCard } from "./components/AttentionCard";
 import { ChangesCard } from "./components/ChangesCard";
 import { HowItWorks, type HowState } from "./components/HowItWorks";
+import { RecordPanel } from "./components/RecordPanel";
+import { SearchHero } from "./components/SearchHero";
 import { StatStrip } from "./components/StatStrip";
 import { Toast, type ToastState } from "./components/Toast";
 import { TopBar } from "./components/TopBar";
@@ -23,6 +25,12 @@ function Skeleton() {
   );
 }
 
+// Карточка записи живёт в адресе: #record/123 — её можно открыть по ссылке и закрыть кнопкой «Назад».
+const readHash = (): number | null => {
+  const m = /^#record\/(\d+)$/.exec(location.hash);
+  return m ? Number(m[1]) : null;
+};
+
 export function App() {
   const [home, setHome] = useState<Home | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +39,17 @@ export function App() {
   const [how, setHow] = useState<HowState>({ open: false, step: null });
   const [toast, setToast] = useState<ToastState | null>(null);
   const closeToast = useCallback(() => setToast(null), []);
+  const [recordId, setRecordId] = useState<number | null>(readHash);
+  useEffect(() => {
+    const onHash = () => setRecordId(readHash());
+    addEventListener("hashchange", onHash);
+    return () => removeEventListener("hashchange", onHash);
+  }, []);
+  const openRecord = useCallback((id: number) => { location.hash = `record/${id}`; }, []);
+  const closeRecord = useCallback(() => {
+    history.replaceState(null, "", location.pathname + location.search);
+    setRecordId(null);
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -102,6 +121,7 @@ export function App() {
         {error && <p className="banner" role="alert">{error}</p>}
         {home ? (
           <>
+            <SearchHero home={home} onOpen={openRecord} />
             <StatStrip home={home} tab={tab} onTab={setTab} onWeek={toChanges} />
             <div className="section rise">
               <div className="sec-head"><h2>Сейчас</h2></div>
@@ -118,6 +138,7 @@ export function App() {
           !error && <Skeleton />
         )}
       </main>
+      {recordId !== null && <RecordPanel id={recordId} sources={home?.sources ?? []} onClose={closeRecord} onOpen={openRecord} />}
       {toast && <Toast {...toast} onClose={closeToast} />}
     </>
   );
