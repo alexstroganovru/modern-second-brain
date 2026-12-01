@@ -6,17 +6,22 @@ docs/superpowers/specs/2026-12-01-dashboard-app-design.md.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
-from . import connectors, context, dashboard, facts, health, pages, projects, topics
+from . import connectors, context, dashboard, facts, health, pages, projects, render, topics
+from . import search as search_mod
 from . import status as status_mod
 from .timeutil import age_days, parse
 
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 WEEKS, WORK_DAYS = 12, 7
 WORK_LIMIT, CHANGES_LIMIT, TOPICS_LIMIT, WEEK_TOPICS = 5, 20, 8, 7
+ATOM_TYPES = ("decision", "todo", "fix", "command", "error", "fact")
+SEARCH_CAP = 200   # больше поиск не ранжирует; панель показывает «200+»
+SEARCH_PAGE = 50
 
 
 def _now(now: Optional[datetime]) -> datetime:
@@ -173,3 +178,77 @@ def home(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None) ->
         "topics": stats,
         "sync": sync_state(conn, cfg),
     }
+
+
+def search(conn: sqlite3.Connection, cfg: dict, query: str, atom_type: Optional[str] = None,
+           days: Optional[int] = None, source: Optional[str] = None, limit: int = 8, offset: int = 0,
+           now: Optional[datetime] = None) -> dict:
+    """Поиск для панели: тот же search.search, что у MCP, плюс фильтр по типу знания и постраничная выдача."""
+    if atom_type and atom_type not in ATOM_TYPES:
+        raise ValueError("type: одно из " + ", ".join(ATOM_TYPES))
+    if days is not None and days < 1:
+        raise ValueError("days: от 1")
+    limit, offset = max(1, min(int(limit), SEARCH_PAGE)), max(0, int(offset))
+    found = search_mod.search(conn, query, limit=SEARCH_CAP, source=source, days=days, now=now,
+                              atom_type=atom_type, **cfg["search"])
+    items = [{"id": r["id"], "title": r["title"], "source": r["source"],
+              "source_title": render.source_name(r["source"]), "project": projects.project_key(r["project"])[1]
+              if projects.project_key(r["project"])[0] else "", "updated_at": r["updated_at"], "atom": r["atom"]}
+             for r in found[offset:offset + limit]]
+    return {"total": len(found), "capped": len(found) >= SEARCH_CAP, "items": items}
+
+
+class Similar:
+    """Похожие записи. Общий расчёт тем (topics.build) дорогой, поэтому держим его, пока записи не менялись."""
+
+    def __init__(self) -> None:
+        self.stamp = None
+        self.topics = None
+        self.lock = threading.Lock()
+
+    def of(self, conn: sqlite3.Connection, cfg: dict, rid: int) -> List[dict]:
+        stamp = tuple(conn.execute("SELECT COUNT(*), MAX(updated_at), MAX(summarized_at) FROM records").fetchone())
+        with self.lock:
+            if stamp != self.stamp:
+                rows = conn.execute("SELECT id, keywords, COALESCE(ai_title, title) FROM records").fetchall()
+                self.topics = topics.build(((r[0], r[1], r[2]) for r in rows), stop=cfg.get("topic_stopwords") or ())
+                self.stamp = stamp
+            near = list(self.topics.neighbors.get(rid, []))
+        out = []
+        for other, score in near:
+            r = conn.execute("SELECT id, source, COALESCE(ai_title, title) AS title, updated_at FROM records "
+                             "WHERE id = ?", (other,)).fetchone()
+            if r is not None:
+                out.append({"id": r["id"], "source": r["source"], "title": r["title"],
+                            "updated_at": r["updated_at"], "score": score})
+        return out
+
+
+def record(conn: sqlite3.Connection, cfg: dict, rid: int, similar: Optional[Similar] = None) -> Optional[dict]:
+    """Карточка записи: пересказ, знания, факты из неё, похожие записи и начало текста."""
+    r = search_mod.get_record(conn, rid)
+    if r is None:
+        return None
+    key, name = projects.project_key(r["project"])
+    linked = pages._facts(conn, "f.id IN (SELECT fact_id FROM fact_sources WHERE record_id = ?) "
+                                "AND f.status != 'dropped'", (rid,))
+    return {
+        "id": r["id"], "source": r["source"], "source_title": render.source_name(r["source"]),
+        "title": r["ai_title"] or r["title"], "project": {"key": key, "name": name} if key else None,
+        "location": r["location"], "started_at": r["started_at"], "updated_at": r["updated_at"],
+        "summary": r["summary"],
+        "questions": [line.strip() for line in (r["questions"] or "").splitlines() if line.strip()],
+        "keywords": [k.strip() for k in (r["keywords"] or "").split(",") if k.strip()],
+        "atoms": [{"type": kind, "text": text} for kind, text in context.atoms_of(r["atoms"])],
+        "facts": [{"id": f["id"], "topic": f["topic_name"], "type": f["type"], "text": f["text"],
+                   "status": f["status"]} for f in linked],
+        "similar": similar.of(conn, cfg, rid) if similar is not None else [],
+        "preview": r["body"][:dashboard.PREVIEW_CHARS], "body_len": len(r["body"]),
+    }
+
+
+def set_status(conn: sqlite3.Connection, fact_id, status) -> str:
+    """Смена статуса из панели: «active» — открыть заново, остальное — как set_status в MCP."""
+    if status == "active":
+        return facts.reopen(conn, fact_id)
+    return facts.set_status(conn, fact_id, status)

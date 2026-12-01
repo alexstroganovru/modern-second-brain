@@ -199,5 +199,81 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.home["sync"], {"state": "none", "finished_at": None, "progress": None, "errors": []})
 
 
+class SearchViewTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.ids, self.a, self.b = seed(self.conn)
+
+    def test_search_returns_items_for_the_panel(self):
+        found = views.search(self.conn, self.cfg, "субтитры", now=NOW)
+        self.assertEqual((found["total"], found["capped"]), (1, False))
+        self.assertEqual(found["items"], [{
+            "id": self.a, "title": "Субтитры для рилса", "source": "codex", "source_title": "Codex",
+            "project": "club-landing", "updated_at": "2026-11-27T10:00:00Z",
+            "atom": {"type": "decision", "text": "Субтитры вшиваем через ffmpeg"}}])
+
+    def test_search_filters_and_pages(self):
+        self.assertEqual(views.search(self.conn, self.cfg, "шрифт", atom_type="fact", now=NOW)["items"][0]["id"], self.b)
+        self.assertEqual(views.search(self.conn, self.cfg, "шрифт", source="github", now=NOW)["total"], 0)
+        both = views.search(self.conn, self.cfg, "рилс", now=NOW)
+        self.assertEqual(both["total"], 2)
+        page = views.search(self.conn, self.cfg, "рилс", limit=1, offset=1, now=NOW)
+        self.assertEqual((page["total"], [i["id"] for i in page["items"]]), (2, [both["items"][1]["id"]]))
+        self.assertEqual(views.search(self.conn, self.cfg, "  ", now=NOW), {"total": 0, "capped": False, "items": []})
+
+    def test_search_rejects_unknown_type(self):
+        with self.assertRaises(ValueError):
+            views.search(self.conn, self.cfg, "рилс", atom_type="nonsense")
+
+
+class RecordViewTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.ids, self.a, self.b = seed(self.conn)
+
+    def test_record_card(self):
+        rec = views.record(self.conn, self.cfg, self.a, views.Similar())
+        self.assertEqual((rec["id"], rec["title"], rec["source_title"]), (self.a, "Субтитры для рилса", "Codex"))
+        self.assertEqual(rec["project"], {"key": "club-landing", "name": "club-landing"})
+        self.assertEqual(rec["summary"], "Собрали рилс с субтитрами")
+        self.assertEqual(rec["keywords"], ["рилс", "субтитры"])
+        self.assertEqual(rec["atoms"], [{"type": "decision", "text": "Субтитры вшиваем через ffmpeg"},
+                                        {"type": "todo", "text": "Проверить шрифт на телефоне"}])
+        self.assertEqual(rec["facts"], [{"id": self.ids["overdue"], "topic": "Клуб", "type": "task",
+                                         "text": "Выложить пост", "status": "active"}])
+        self.assertEqual((rec["preview"], rec["body_len"]), ("текст записи", 12))
+        self.assertIsInstance(rec["similar"], list)
+
+    def test_missing_record_is_none(self):
+        self.assertIsNone(views.record(self.conn, self.cfg, 999))
+
+    def test_similar_is_rebuilt_only_when_records_change(self):
+        similar = views.Similar()
+        similar.of(self.conn, self.cfg, self.a)
+        first = similar.topics
+        similar.of(self.conn, self.cfg, self.b)
+        self.assertIs(similar.topics, first)
+        record(self.conn, "c", "2026-11-28T10:00:00Z", title="Новая запись")
+        similar.of(self.conn, self.cfg, self.a)
+        self.assertIsNot(similar.topics, first)
+
+
+class StatusViewTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.ids, self.a, self.b = seed(self.conn)
+
+    def test_done_and_back(self):
+        views.set_status(self.conn, self.ids["open"], "done")
+        self.assertEqual(facts.get_fact(self.conn, self.ids["open"])["status"], "done")
+        views.set_status(self.conn, self.ids["open"], "active")
+        self.assertEqual(facts.get_fact(self.conn, self.ids["open"])["status"], "active")
+
+    def test_bad_status_is_value_error(self):
+        for status in (None, "replaced", "nope"):
+            with self.assertRaises(ValueError):
+                views.set_status(self.conn, self.ids["open"], status)
+
+
 if __name__ == "__main__":
     unittest.main()
