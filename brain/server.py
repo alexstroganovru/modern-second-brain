@@ -169,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/home":
                 return views.home(conn, self.app.cfg, similar=self.app.similar)
             if method == "GET" and path == "/api/status":
+                # Интерфейс спрашивает раз в 30 секунд: заодно пересчитываем темы, если прошла синхронизация.
+                self.app.similar.warm(self.app.connect, self.app.cfg)
                 return views.sync_state(conn, self.app.cfg)
             if method == "GET" and path == "/api/search":
                 return views.search(conn, self.app.cfg, q("q"), atom_type=q("type") or None,

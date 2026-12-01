@@ -257,6 +257,21 @@ class RecordViewTests(unittest.TestCase):
         similar.of(self.conn, self.cfg, self.a)
         self.assertIsNot(similar.topics, first)
 
+    def test_warm_builds_in_background_and_card_reuses_it(self):
+        similar = views.Similar()
+        thread = similar.warm(lambda: db.connect(self.cfg["db_path"]), self.cfg)
+        thread.join(5)
+        built = similar.current()
+        self.assertIsNotNone(built)
+        similar.of(self.conn, self.cfg, self.a)
+        self.assertIs(similar.current(), built)
+
+    def test_warm_does_not_start_twice(self):
+        similar = views.Similar()
+        similar.warming.acquire()  # будто пересчёт уже идёт
+        self.assertIsNone(similar.warm(lambda: db.connect(self.cfg["db_path"]), self.cfg))
+        similar.warming.release()
+
 
 class StatusViewTests(unittest.TestCase):
     def setUp(self):

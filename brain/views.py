@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import connectors, context, dashboard, facts, health, pages, projects, render, topics
 from . import search as search_mod
@@ -215,6 +215,7 @@ class Similar:
         self.stamp = None
         self.topics: Optional[topics.Topics] = None
         self.lock = threading.Lock()
+        self.warming = threading.Lock()  # занят, пока идёт фоновый пересчёт
 
     def refresh(self, conn: sqlite3.Connection, cfg: dict) -> topics.Topics:
         """Свежий расчёт: пересчитываем, только если записи изменились."""
@@ -229,6 +230,28 @@ class Similar:
     def current(self) -> Optional[topics.Topics]:
         """Последний готовый расчёт без проверки свежести — для того, что не должно ждать пересчёта."""
         return self.topics
+
+    def warm(self, connect: Callable[[], sqlite3.Connection], cfg: dict) -> Optional[threading.Thread]:
+        """Пересчитать в фоне, если записи изменились (после синхронизации), — карточка записи потом
+        откроется без ожидания. Если пересчёт уже идёт, второй не запускаем: вернётся None."""
+        if not self.warming.acquire(blocking=False):
+            return None
+
+        def run() -> None:
+            conn = None
+            try:
+                conn = connect()
+                self.refresh(conn, cfg)
+            except Exception:  # noqa: BLE001 — фоновый пересчёт не должен ронять сервер
+                pass
+            finally:
+                if conn is not None:
+                    conn.close()
+                self.warming.release()
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
 
     def of(self, conn: sqlite3.Connection, cfg: dict, rid: int) -> List[dict]:
         near = list(self.refresh(conn, cfg).neighbors.get(rid, []))

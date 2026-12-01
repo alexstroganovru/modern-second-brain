@@ -9,6 +9,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -106,6 +107,15 @@ class AccessTests(ServerCase):
 
 
 class ApiTests(ServerCase):
+    def test_status_poll_warms_topics_in_background(self):
+        self.assertIsNone(self.app.similar.current())
+        self.assertEqual(self.call("/api/status")[0], 200)
+        for _ in range(50):
+            if self.app.similar.current() is not None:
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(self.app.similar.current())
+
     def test_home_shape(self):
         status, body, headers = self.call("/api/home")
         self.assertEqual(status, 200)
