@@ -1,0 +1,250 @@
+"""Локальный сервер панели: JSON API и собранный интерфейс из brain/app/dist.
+
+Слушает только 127.0.0.1. Видит всю базу и умеет писать, поэтому пускает по токену запуска (кука),
+проверяет Host и Origin и не отдаёт заголовков CORS.
+Спека: docs/superpowers/specs/2026-12-01-dashboard-app-design.md.
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+from . import dashboard, db, views
+
+DIST = Path(__file__).resolve().parent / "app" / "dist"
+DEFAULT_PORT = 8787
+PORT_TRIES = 20
+COOKIE = "brain_token"
+DEV_HOSTS = ("localhost:5173", "127.0.0.1:5173")   # Vite при разработке интерфейса
+LEGACY_MAX_AGE = 15 * 60                            # старую панель пересобираем не чаще
+WRITE_WAIT_MS = 5000
+MAX_BODY = 64 * 1024
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class App:
+    """Состояние одного запуска сервера: настройки, токен, порт, кеш похожих записей."""
+
+    def __init__(self, cfg: dict, token: Optional[str] = None, dist: Path = DIST, dev: bool = False):
+        self.cfg = cfg
+        self.token = token or secrets.token_urlsafe(24)
+        self.dist = Path(dist)
+        self.dev = dev
+        self.port = 0
+        self.similar = views.Similar()
+        self.legacy_lock = threading.Lock()
+
+    def connect(self) -> sqlite3.Connection:
+        """Соединение на запрос. Запись ждёт занятую базу недолго: дальше сервер ответит 503."""
+        conn = db.connect(self.cfg["db_path"])
+        conn.execute(f"PRAGMA busy_timeout = {WRITE_WAIT_MS}")
+        return conn
+
+    def hosts(self) -> Tuple[str, ...]:
+        own = (f"127.0.0.1:{self.port}", f"localhost:{self.port}")
+        return own + DEV_HOSTS if self.dev else own
+
+    def legacy(self) -> Path:
+        """Старая панель (brain dashboard): собираем при первом обращении и когда снимок устарел."""
+        out = Path(self.cfg["db_path"]).expanduser().parent / "dashboard.html"
+        with self.legacy_lock:
+            if not out.exists() or time.time() - out.stat().st_mtime > LEGACY_MAX_AGE:
+                conn = self.connect()
+                try:
+                    out = dashboard.build(conn, self.cfg)
+                finally:
+                    conn.close()
+        return out
+
+
+def _int(value: str, name: str) -> Optional[int]:
+    if value == "":
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        raise ApiError(400, f"{name}: нужно целое число")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "brain"
+    app: App  # задаётся в make_server
+
+    def log_message(self, fmt, *args) -> None:  # в терминале и логе значка тишина
+        pass
+
+    def do_GET(self) -> None:
+        self.route("GET")
+
+    def do_POST(self) -> None:
+        self.route("POST")
+
+    def route(self, method: str) -> None:
+        try:
+            if (self.headers.get("Host") or "").lower() not in self.app.hosts():
+                raise ApiError(403, "Чужой адрес")
+            url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            if url.path == "/api/ping":
+                self.send_json(200, {"ok": True, "app": "brain"})
+            elif url.path.startswith("/api/"):
+                self.check_token()
+                if method == "POST":
+                    self.check_write()
+                self.send_json(200, self.api(method, url.path, query))
+            elif method != "GET":
+                raise ApiError(405, "Метод не поддерживается")
+            elif url.path == "/" and "t" in query:
+                self.login(query["t"][0])
+            elif url.path == "/legacy" or url.path.startswith("/legacy/"):
+                self.check_token()
+                self.send_file(self.app.legacy(), "text/html; charset=utf-8")
+            else:
+                self.static(url.path)
+        except ApiError as exc:
+            self.send_json(exc.status, {"error": exc.message})
+        except ValueError as exc:  # неверные параметры: тип знания, статус, номер факта
+            self.send_json(400, {"error": str(exc)})
+        except sqlite3.OperationalError as exc:
+            busy = "locked" in str(exc) or "busy" in str(exc)
+            self.send_json(503 if busy else 500, {"error": "База занята, попробуй ещё раз" if busy else str(exc)})
+        except Exception as exc:  # noqa: BLE001 — один запрос не должен ронять сервер
+            self.send_json(500, {"error": f"Внутренняя ошибка: {exc}"})
+
+    # ---- доступ
+    def check_token(self) -> None:
+        if self.app.dev:
+            return
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie") or "")
+        except CookieError:
+            cookie = SimpleCookie()
+        got = cookie[COOKIE].value if COOKIE in cookie else ""
+        if not secrets.compare_digest(got.encode("utf-8"), self.app.token.encode("utf-8")):
+            raise ApiError(401, "Нужен вход: открой базу из значка в меню или командой brain serve --open")
+
+    def check_write(self) -> None:
+        if (self.headers.get("Origin") or "") not in tuple("http://" + h for h in self.app.hosts()):
+            raise ApiError(403, "Запись только со страницы панели")
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            raise ApiError(415, "Нужен Content-Type: application/json")
+
+    def login(self, token: str) -> None:
+        if not secrets.compare_digest(token.encode("utf-8"), self.app.token.encode("utf-8")):
+            raise ApiError(401, "Ссылка устарела: открой базу заново")
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie", f"{COOKIE}={self.app.token}; Path=/; HttpOnly; SameSite=Strict")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    # ---- API
+    def api(self, method: str, path: str, query: dict) -> dict:
+        def q(name: str) -> str:
+            return (query.get(name) or [""])[0]
+
+        conn = self.app.connect()
+        try:
+            if method == "GET" and path == "/api/home":
+                return views.home(conn, self.app.cfg)
+            if method == "GET" and path == "/api/status":
+                return views.sync_state(conn, self.app.cfg)
+            if method == "GET" and path == "/api/search":
+                return views.search(conn, self.app.cfg, q("q"), atom_type=q("type") or None,
+                                    days=_int(q("days"), "days"), source=q("source") or None,
+                                    limit=_int(q("limit"), "limit") or 8, offset=_int(q("offset"), "offset") or 0)
+            m = re.fullmatch(r"/api/records/(\d+)", path)
+            if method == "GET" and m:
+                rec = views.record(conn, self.app.cfg, int(m.group(1)), self.app.similar)
+                if rec is None:
+                    raise ApiError(404, "Такой записи нет")
+                return rec
+            m = re.fullmatch(r"/api/facts/(\d+)/status", path)
+            if method == "POST" and m:
+                return {"ok": True, "message": views.set_status(conn, int(m.group(1)), self.read_json().get("status"))}
+            raise ApiError(404, "Нет такого адреса")
+        finally:
+            conn.close()
+
+    def read_json(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY:
+            raise ApiError(400, "Пустой или слишком большой запрос")
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except ValueError:
+            raise ApiError(400, "Тело запроса — не JSON")
+        if not isinstance(data, dict):
+            raise ApiError(400, "Тело запроса — не объект")
+        return data
+
+    # ---- ответы
+    def send_json(self, status: int, data: dict) -> None:
+        self.send_bytes(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8", "no-store")
+
+    def send_file(self, file: Path, ctype: str) -> None:
+        self.send_bytes(200, file.read_bytes(), ctype, "no-cache")
+
+    def send_bytes(self, status: int, body: bytes, ctype: str, cache: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def static(self, path: str) -> None:
+        """Файл из dist; любой другой путь — само приложение (index.html)."""
+        root = self.app.dist.resolve()
+        file = (root / path.lstrip("/")).resolve()
+        if root not in file.parents or not file.is_file():
+            file = root / "index.html"
+        ctype = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        self.send_file(file, ctype)
+
+
+def make_server(cfg: dict, port: int = DEFAULT_PORT, token: Optional[str] = None, dist: Path = DIST,
+                dev: bool = False) -> Tuple[ThreadingHTTPServer, App]:
+    """Сервер на 127.0.0.1. port=0 — любой свободный; иначе этот порт или один из следующих PORT_TRIES."""
+    app = App(cfg, token, dist, dev)
+    handler = type("BrainHandler", (Handler,), {"app": app})
+    last: Optional[OSError] = None
+    httpd = None
+    for candidate in ([0] if port == 0 else range(port, port + PORT_TRIES)):
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", candidate), handler)
+            break
+        except OSError as exc:
+            last = exc
+    if httpd is None:
+        raise last or OSError("нет свободного порта")
+    httpd.daemon_threads = True
+    app.port = httpd.server_address[1]
+    return httpd, app
+
+
+def open_url(port: int, token: str) -> str:
+    return f"http://127.0.0.1:{port}/?t={token}"
