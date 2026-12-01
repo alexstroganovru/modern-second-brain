@@ -91,6 +91,8 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var loadingModelSettings = false
     var processorView: ProcessorView?
     var modelWindow: ModelSettingsWindow?
+    /// Сервер панели, запущенный из значка. Живёт, пока работает значок.
+    var serverProcess: Process?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -442,18 +444,32 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Свежая HTML-панель базы (brain dashboard) в браузере по умолчанию.
+    /// Панель-приложение: `brain serve --open` поднимает локальный сервер и открывает браузер.
+    /// Если сервер уже работает (наш или из терминала), команда только открывает браузер и сразу выходит.
     @objc func openDashboard() {
         actionError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
-            let code = run(brainDir + "/bin/brain", ["dashboard", "--open"])
-            if code != 0 {
-                DispatchQueue.main.async {
-                    self.actionError = "Не удалось открыть базу"
-                    self.refresh()
-                }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: brainDir + "/bin/brain")
+        process.arguments = ["serve", "--open"]
+        process.standardOutput = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] finished in
+            // Код 1 — сервер не стартовал (например, интерфейс не собран). Сигнал TERM при выходе ошибкой не считаем.
+            guard finished.terminationReason == .exit, finished.terminationStatus != 0 else { return }
+            DispatchQueue.main.async {
+                self?.actionError = "Не удалось открыть базу"
+                self?.refresh()
             }
         }
+        do { try process.run() } catch {
+            actionError = "Не удалось открыть базу"
+            refresh()
+            return
+        }
+        if serverProcess?.isRunning != true { serverProcess = process }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let server = serverProcess, server.isRunning { server.terminate() }
     }
 
     @objc func openLog() {
