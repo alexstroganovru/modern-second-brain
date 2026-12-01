@@ -1,0 +1,121 @@
+"""Тесты данных панели-приложения: /usr/bin/python3 -m unittest tests.test_views (из корня проекта)."""
+from __future__ import annotations
+
+import copy
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from brain import config, db, facts, pages, projects  # noqa: E402
+from brain.connectors.base import Record  # noqa: E402
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+
+
+def make_cfg(tmp: Path) -> dict:
+    cfg = copy.deepcopy(config.DEFAULTS)
+    cfg["db_path"] = str(tmp / "brain.db")
+    cfg.setdefault("knowledge", {})["enabled"] = True
+    return cfg
+
+
+def fresh_db():
+    cfg = make_cfg(Path(tempfile.mkdtemp()))
+    projects.configure(cfg)  # правила проектов глобальные: другой тест мог оставить свои
+    return cfg, db.connect(cfg["db_path"])
+
+
+def record(conn, ext, updated, body="текст записи", title="Запись", project=None) -> int:
+    db.upsert(conn, Record("codex", ext, title, body, updated, project=project))
+    conn.commit()
+    return conn.execute("SELECT id FROM records WHERE external_id = ?", (ext,)).fetchone()[0]
+
+
+def card(conn, rid, atoms="", summary="", keywords="") -> None:
+    """Карточка записи, как после пересказа, и свежий поисковый индекс."""
+    conn.execute("UPDATE records SET atoms = ?, summary = ?, keywords = ?, summarized_hash = content_hash WHERE id = ?",
+                 (atoms, summary, keywords, rid))
+    db.reindex(conn, rid)
+    conn.commit()
+
+
+def seed(conn):
+    """Тема «Клуб»: просроченная задача, открытая задача, приоритет, решение; две записи с карточками."""
+    a = record(conn, "a", "2026-11-27T10:00:00Z", title="Субтитры для рилса", project="~/dev/club-landing")
+    card(conn, a, "[decision] Субтитры вшиваем через ffmpeg\n[todo] Проверить шрифт на телефоне",
+         "Собрали рилс с субтитрами", "рилс, субтитры")
+    b = record(conn, "b", "2026-11-26T10:00:00Z", title="Шрифты лендинга", project="~/dev/club-landing")
+    card(conn, b, "[fact] Шрифт Golos", "Выбрали шрифт", "шрифт, рилс")
+    club = facts.get_or_create_topic(conn, "Клуб", "project")
+    ids = {
+        "overdue": facts.add_fact(conn, club["id"], "task", "Выложить пост", "2026-11-20T10:00:00Z", "model",
+                                  due="2026-11-25", record_id=a),
+        "open": facts.add_fact(conn, club["id"], "task", "Проверить шрифт", "2026-11-26T10:00:00Z", "model"),
+        "priority": facts.add_fact(conn, club["id"], "priority", "Запуск модуля", "2026-11-27T10:00:00Z", "model"),
+        "decision": facts.add_fact(conn, club["id"], "decision", "Пишем без ё", "2026-11-27T11:00:00Z", "model"),
+    }
+    conn.commit()
+    return ids, a, b
+
+
+class ChangeItemsTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+
+    def test_change_items_carry_the_same_facts_as_text_lines(self):
+        t = facts.get_or_create_topic(self.conn, "Клуб", "project")
+        old = facts.add_fact(self.conn, t["id"], "state", "Цена 10", "2026-11-20T10:00:00Z", "model")
+        new = facts.add_fact(self.conn, t["id"], "state", "Цена 12", "2026-11-27T10:00:00Z", "model")
+        facts.change_status(self.conn, old, "replaced", replaced_by=new, now="2026-11-27T10:00:00Z")
+        task = facts.add_fact(self.conn, t["id"], "task", "Написать пост", "2026-11-25T10:00:00Z", "model")
+        facts.change_status(self.conn, task, "done", now="2026-11-28T09:00:00Z")
+        decision = facts.add_fact(self.conn, t["id"], "decision", "Пишем без ё", "2026-11-26T10:00:00Z", "model")
+        self.conn.commit()
+
+        items = pages.change_items(self.conn, NOW)
+
+        self.assertEqual([(c["id"], c["kind"], c["text"]) for c in items],
+                         [(task, "done", "Написать пост"), (new, "replaced", "Цена 12"),
+                          (decision, "decision", "Пишем без ё")])
+        self.assertEqual(items[1]["old_text"], "Цена 10")
+        self.assertEqual({c["topic"] for c in items}, {"Клуб"})
+        self.assertEqual(pages.changes(self.conn, NOW), [
+            f"[№{task}] Клуб: Написать пост — выполнено 2026-11-28",
+            f"[№{new}] Клуб: Цена 12 (было: Цена 10) — 2026-11-27",
+            f"[№{decision}] Клуб: решение — Пишем без ё — 2026-11-26",
+        ])
+
+
+class ReopenTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.conn = fresh_db()
+        self.topic = facts.get_or_create_topic(self.conn, "Клуб", "project")
+
+    def test_reopen_returns_closed_task_to_active_and_to_search(self):
+        task = facts.add_fact(self.conn, self.topic["id"], "task", "Написать пост", "2026-11-25T10:00:00Z", "model")
+        facts.set_status(self.conn, task, "done")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM facts_fts WHERE rowid = ?", (task,)).fetchone()[0], 0)
+
+        message = facts.reopen(self.conn, task)
+
+        row = facts.get_fact(self.conn, task)
+        self.assertEqual((row["status"], row["closed_at"]), ("active", None))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM facts_fts WHERE rowid = ?", (task,)).fetchone()[0], 1)
+        self.assertIn(f"№{task}", message)
+
+    def test_reopen_refuses_active_wrong_and_missing_facts(self):
+        active = facts.add_fact(self.conn, self.topic["id"], "task", "Раз", "2026-11-25T10:00:00Z", "model")
+        wrong = facts.add_fact(self.conn, self.topic["id"], "state", "Два", "2026-11-25T10:00:00Z", "model")
+        facts.set_status(self.conn, wrong, "wrong")
+        for fact_id in (active, wrong, 999, "abc"):
+            with self.assertRaises(ValueError):
+                facts.reopen(self.conn, fact_id)
+
+
+if __name__ == "__main__":
+    unittest.main()

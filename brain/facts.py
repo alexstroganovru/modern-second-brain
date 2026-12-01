@@ -471,3 +471,24 @@ def set_status(conn: sqlite3.Connection, fact_id, status: str, now: Optional[str
             notes.append(f"Снова актуален №{old['id']} ({old['text']}).")
     conn.commit()
     return " ".join(notes)
+
+
+REOPENABLE = ("done", "cancelled", "dropped")
+
+
+def reopen(conn: sqlite3.Connection, fact_id, now: Optional[str] = None) -> str:
+    """Вернуть закрытый факт в актуальные: отмена случайного «Готово» в панели.
+    «Ошибку» так не вернуть: set_status уже оживил то, что она заменяла."""
+    try:
+        row = get_fact(conn, int(fact_id))
+    except (TypeError, ValueError):
+        row = None
+    if row is None:
+        raise ValueError(f"№{fact_id} нет")
+    if row["status"] not in REOPENABLE:
+        raise ValueError(f"№{row['id']} нельзя открыть заново: статус {row['status']}")
+    conn.execute("UPDATE facts SET status = 'active', closed_at = NULL, updated_at = ? WHERE id = ?",
+                 (now or now_iso(), row["id"]))
+    reindex_fact(conn, row["id"])
+    conn.commit()
+    return f"№{row['id']} ({row['text']}) — снова актуален."

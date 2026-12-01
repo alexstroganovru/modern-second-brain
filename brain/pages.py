@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence
 
 from . import facts
 from .timeutil import age_days
@@ -125,9 +125,11 @@ def project_lines(conn: sqlite3.Connection) -> List[str]:
     return [line for _, line in out]
 
 
-def changes(conn: sqlite3.Connection, now: Optional[datetime] = None, days: int = CHANGES_DAYS) -> List[str]:
+def change_items(conn: sqlite3.Connection, now: Optional[datetime] = None, days: int = CHANGES_DAYS) -> List[dict]:
+    """Что поменялось за период — структурой: замены, закрытые задачи, новые решения. Свежие сверху.
+    Этот же список строками отдаёт changes: панель и ИИ видят одно и то же."""
     since = _since(days, now)
-    items: List[Tuple[str, str]] = []
+    items: List[dict] = []
     seen = set()
     for r in conn.execute(
             """SELECT new.id, new.text, new.valid_from, old.text AS old_text, t.name AS topic_name
@@ -138,17 +140,31 @@ def changes(conn: sqlite3.Connection, now: Optional[datetime] = None, days: int 
         if r["id"] in seen:
             continue
         seen.add(r["id"])
-        items.append((r["valid_from"], f"[№{r['id']}] {r['topic_name']}: {r['text']} (было: {r['old_text']}) "
-                                       f"— {r['valid_from'][:10]}"))
+        items.append({"id": r["id"], "topic": r["topic_name"], "text": r["text"], "kind": "replaced",
+                      "old_text": r["old_text"], "at": r["valid_from"]})
     for f in _facts(conn, "f.status IN ('done', 'cancelled') AND f.closed_at >= ?", (since,)):
-        word = "выполнено" if f["status"] == "done" else "отменено"
-        items.append((f["closed_at"], f"[№{f['id']}] {f['topic_name']}: {f['text']} — {word} {f['closed_at'][:10]}"))
+        items.append({"id": f["id"], "topic": f["topic_name"], "text": f["text"], "kind": f["status"],
+                      "old_text": None, "at": f["closed_at"]})
     for f in _facts(conn, "f.status = 'active' AND f.type = 'decision' AND f.valid_from >= ?", (since,)):
         if f["id"] not in seen:
-            items.append((f["valid_from"], f"[№{f['id']}] {f['topic_name']}: решение — {f['text']} "
-                                           f"— {f['valid_from'][:10]}"))
-    items.sort(key=lambda item: item[0], reverse=True)
-    return [line for _, line in items]
+            items.append({"id": f["id"], "topic": f["topic_name"], "text": f["text"], "kind": "decision",
+                          "old_text": None, "at": f["valid_from"]})
+    items.sort(key=lambda item: item["at"], reverse=True)
+    return items
+
+
+def changes(conn: sqlite3.Connection, now: Optional[datetime] = None, days: int = CHANGES_DAYS) -> List[str]:
+    lines = []
+    for c in change_items(conn, now, days):
+        head = f"[№{c['id']}] {c['topic']}: "
+        if c["kind"] == "replaced":
+            lines.append(f"{head}{c['text']} (было: {c['old_text']}) — {c['at'][:10]}")
+        elif c["kind"] == "decision":
+            lines.append(f"{head}решение — {c['text']} — {c['at'][:10]}")
+        else:
+            word = "выполнено" if c["kind"] == "done" else "отменено"
+            lines.append(f"{head}{c['text']} — {word} {c['at'][:10]}")
+    return lines
 
 
 def overview(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None) -> str:
