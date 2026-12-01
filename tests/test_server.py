@@ -2,21 +2,26 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
+import os
+import stat
 import sys
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_views import make_cfg, seed  # noqa: E402
-from brain import db, facts, projects, server  # noqa: E402
+from brain import cli, db, facts, projects, server  # noqa: E402
 
 
 class ServerCase(unittest.TestCase):
@@ -163,6 +168,43 @@ class DevTests(ServerCase):
         conn.close()
         path = f"/api/facts/{self.ids['open']}/status"
         self.assertEqual(self.call(path, "POST", {"status": "done"}, headers={"Origin": "http://localhost:5173"})[0], 200)
+
+
+class StateTests(ServerCase):
+    def test_state_file_points_to_live_server_and_is_private(self):
+        path = server.write_state(self.cfg, self.app.port, self.app.token)
+        self.assertEqual(path, self.tmp / "server.json")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(server.read_state(self.cfg), {"pid": os.getpid(), "port": self.app.port, "token": "secret"})
+
+    def test_dead_or_missing_state_is_none(self):
+        self.assertIsNone(server.read_state(self.cfg))
+        server.state_path(self.cfg).write_text(json.dumps({"pid": os.getpid(), "port": 1, "token": "x"}))
+        self.assertIsNone(server.read_state(self.cfg))   # процесс жив, но порт не отвечает
+        server.state_path(self.cfg).write_text("не json")
+        self.assertIsNone(server.read_state(self.cfg))
+
+    def test_serve_reuses_running_server_and_only_opens_browser(self):
+        server.write_state(self.cfg, self.app.port, self.app.token)
+        with mock.patch("brain.server.subprocess.run") as run, redirect_stdout(io.StringIO()):
+            code = server.serve(self.cfg, open_browser=True)
+        self.assertEqual(code, 0)
+        run.assert_called_once_with(["/usr/bin/open", f"http://127.0.0.1:{self.app.port}/?t=secret"], check=False)
+
+    def test_serve_without_built_app_explains_how_to_build(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = server.serve(self.cfg, dist=self.tmp / "nothing")
+        self.assertEqual(code, 1)
+        self.assertIn("npm run build", err.getvalue())
+
+
+class CliTests(unittest.TestCase):
+    def test_serve_command_passes_options(self):
+        with mock.patch("brain.server.serve", return_value=0) as serve, \
+                mock.patch("brain.cli.config.load", return_value={"db_path": "x"}):
+            self.assertEqual(cli.main(["serve", "--open", "--port", "9000", "--dev"]), 0)
+        serve.assert_called_once_with({"db_path": "x"}, port=9000, open_browser=True, dev=True)
 
 
 if __name__ == "__main__":

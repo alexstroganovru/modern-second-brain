@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
 import secrets
+import signal
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
+import urllib.request
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -248,3 +253,69 @@ def make_server(cfg: dict, port: int = DEFAULT_PORT, token: Optional[str] = None
 
 def open_url(port: int, token: str) -> str:
     return f"http://127.0.0.1:{port}/?t={token}"
+
+
+def state_path(cfg: dict) -> Path:
+    return Path(cfg["db_path"]).expanduser().parent / "server.json"
+
+
+def write_state(cfg: dict, port: int, token: str) -> Path:
+    """Где живёт сервер — для повторного brain serve --open. В файле токен, поэтому права 600."""
+    path = state_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"pid": os.getpid(), "port": port, "token": token}), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return path
+
+
+def read_state(cfg: dict) -> Optional[dict]:
+    """Живой сервер по server.json: процесс существует и на его порту отвечает наш /api/ping."""
+    try:
+        st = json.loads(state_path(cfg).read_text(encoding="utf-8"))
+        pid, port, token = int(st["pid"]), int(st["port"]), str(st["token"])
+        os.kill(pid, 0)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1) as r:
+            if json.loads(r.read().decode("utf-8")).get("app") != "brain":
+                return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return {"pid": pid, "port": port, "token": token}
+
+
+def serve(cfg: dict, port: int = DEFAULT_PORT, open_browser: bool = False, dev: bool = False,
+          dist: Path = DIST) -> int:
+    """brain serve: поднять сервер и работать до Ctrl+C. Если сервер уже есть — только открыть браузер."""
+    running = read_state(cfg)
+    if running:
+        print(f"Сервер уже работает: http://127.0.0.1:{running['port']}/")
+        if open_browser:
+            subprocess.run(["/usr/bin/open", open_url(running["port"], running["token"])], check=False)
+        return 0
+    if not (Path(dist) / "index.html").is_file():
+        print("Нет собранного интерфейса (brain/app/dist). Собери: cd brain/app && npm ci && npm run build",
+              file=sys.stderr)
+        return 1
+    httpd, app = make_server(cfg, port, dist=dist, dev=dev)
+    path = write_state(cfg, app.port, app.token)
+    url = open_url(app.port, app.token)
+    print(f"Панель: {url}\nОстановить: Ctrl+C", flush=True)
+    if open_browser:
+        subprocess.run(["/usr/bin/open", url], check=False)
+
+    def stop(*_args) -> None:  # значок меню завершает сервер сигналом TERM
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return 0

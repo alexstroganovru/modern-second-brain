@@ -202,6 +202,11 @@ def cmd_dashboard(args, cfg) -> int:
     return 0
 
 
+def cmd_serve(args, cfg) -> int:
+    from . import server
+    return server.serve(cfg, port=args.port, open_browser=args.open, dev=args.dev)
+
+
 def cmd_mcp(args, cfg) -> int:
     from . import mcp_server
     mcp_server.main()
@@ -298,6 +303,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("dashboard", help="собрать HTML-панель базы (data/dashboard.html)")
     s.add_argument("--open", action="store_true", help="сразу открыть в браузере")
     s.set_defaults(func=cmd_dashboard)
+
+    s = sub.add_parser("serve", help="запустить панель-приложение: локальный сервер и интерфейс в браузере")
+    s.add_argument("--open", action="store_true", help="открыть панель в браузере")
+    s.add_argument("--port", type=int, default=8787, help="порт; если занят — следующий свободный")
+    s.add_argument("--dev", action="store_true",
+                   help="разработка интерфейса: пускать Vite с localhost:5173 без токена")
+    s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("mcp", help="запустить MCP-сервер (stdio)")
     s.set_defaults(func=cmd_mcp)
