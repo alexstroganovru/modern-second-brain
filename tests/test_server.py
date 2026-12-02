@@ -229,6 +229,15 @@ class BaseApiTests(ServerCase):
         self.assertEqual(self.call("/api/sync", "POST", {}, headers={"Origin": "http://evil.example"})[0], 403)
 
 
+class GraphApiTests(ServerCase):
+    def test_graph(self):
+        self.assertEqual(self.call("/api/graph", cookie=False)[0], 401)
+        status, body, _ = self.call("/api/graph")
+        self.assertEqual((status, sorted(body)), (200, ["hub_links", "hubs", "pairs", "records", "sources"]))
+        self.assertEqual([h["key"] for h in body["hubs"]], ["t:Клуб", "s:codex"])
+        self.assertEqual(len(body["records"]), 2)
+
+
 class StaticTests(ServerCase):
     def test_static_files_and_app_fallback(self):
         status, body, headers = self.call("/", cookie=False)

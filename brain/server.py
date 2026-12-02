@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import base_views, dashboard, db, folders, topic_views, views
+from . import base_views, dashboard, db, folders, graph_views, topic_views, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
 DEFAULT_PORT = 8787
@@ -191,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/facts/(\d+)/status", path)
             if method == "POST" and m:
                 return {"ok": True, "message": views.set_status(conn, int(m.group(1)), self.read_json().get("status"))}
+            if method == "GET" and path == "/api/graph":
+                return graph_views.graph(conn, self.app.cfg, self.app.similar)
             if path.startswith(("/api/feed", "/api/sources", "/api/sync")):
                 return self.api_base(conn, method, path, query)
             return self.api_topics(conn, method, path)
