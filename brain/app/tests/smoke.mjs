@@ -1,4 +1,5 @@
-// Сквозная проверка панели на тестовой базе: вход, показатели, поиск с фильтром, карточка записи, «Готово» и «Вернуть».
+// Сквозная проверка панели на тестовой базе: вход, показатели, поиск с фильтром, карточка записи, «Готово» и «Вернуть»,
+// «Проекты», «База» и «Граф».
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -113,8 +114,53 @@ try {
   await page.locator(".toast", { hasText: "не установлена" }).waitFor();
   assert.equal(await page.locator("#syncbtn").isEnabled(), true);
 
-  // Телефон: без горизонтальной прокрутки.
+  // «Граф»: карта, тема из поиска раскрывает записи, запись и «Назад», карточка, «Все записи», фильтр источника.
+  // Узлы выбираются поиском: клик по точке холста в браузере без экрана ненадёжен.
+  await page.locator(".tabs button", { hasText: "Граф" }).click();
+  await page.locator(".gcanvas canvas").waitFor();
+  await page.locator("#gstat", { hasText: "1 тема" }).waitFor();
+  assert.match(await page.locator("#gstat").innerText(), /1 группа без темы/);
+  await page.locator("#gq").fill("клуб");
+  await page.locator("#gq").press("Enter");
+  await page.locator(".gpanel h2", { hasText: /^Клуб$/ }).waitFor();
+  assert.match(decodeURIComponent(page.url()), /#graph\?node=t:Клуб$/);
+  await page.locator("#gstat", { hasText: "раскрыто 2 записи" }).waitFor();
+  await page.locator(".gpanel .glist button", { hasText: "Субтитры для рилса" }).click();
+  await page.locator(".gpanel h2", { hasText: "Субтитры для рилса" }).waitFor();
+  await page.locator(".gpanel .gsum", { hasText: "Собрали рилс" }).waitFor();
+  await page.goBack();
+  await page.locator(".gpanel h2", { hasText: /^Клуб$/ }).waitFor();
+  await page.goForward();
+  await page.locator(".gpanel button", { hasText: "Открыть карточку" }).click();
+  await page.locator(".rp h2", { hasText: "Субтитры для рилса" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".rp").waitFor({ state: "detached" });
+  await page.locator(".gpanel h2", { hasText: "Субтитры для рилса" }).waitFor();
+  await page.locator(".gbar .seg button", { hasText: "Все записи" }).click();
+  await page.locator("#gstat", { hasText: "3 записи" }).waitFor();
+  await page.locator("#gfbtn").click();
+  await page.locator(".gpop label", { hasText: "Gmail" }).click();
+  await page.locator("#gstat", { hasText: "2 записи" }).waitFor();
+  assert.match(page.url(), /mode=all/);
+  assert.match(page.url(), /off=gmail/);
+
+  // Без WebGL граф не рисуется: вместо него — объяснение.
+  const nogl = await ctx.newPage();
+  await nogl.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+      return String(kind).startsWith("webgl") ? null : original.call(this, kind, ...args);
+    };
+  });
+  await nogl.goto(new URL(url).origin + "/#graph");
+  await nogl.locator(".gmsg h2", { hasText: "3D недоступен в этом браузере" }).waitFor();
+  await nogl.close();
+
+  // Телефон: без горизонтальной прокрутки — на «Графе» и в «Базе».
   await page.setViewportSize({ width: 375, height: 812 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await page.locator(".tabs button", { hasText: "База" }).click();
+  await page.locator("#feed .rcard").first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 
   assert.deepEqual(failures, []);

@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_views import card, make_cfg, record
 from brain import db, facts, projects, server
+from brain.connectors.base import Record
 
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
@@ -28,6 +29,7 @@ card(conn, a, "[decision] Субтитры вшиваем через ffmpeg\n[to
      "Собрали рилс с субтитрами", "рилс, субтитры")
 b = record(conn, "b", iso(2), title="Шрифты лендинга", project="~/dev/club-landing")
 card(conn, b, "[fact] Шрифт Golos", "Выбрали шрифт", "шрифт, рилс")
+db.upsert(conn, Record("gmail", "c", "Письмо про аренду", "текст письма", iso(3)))   # запись без темы — серый центр графа
 club = facts.get_or_create_topic(conn, "Клуб", "project")
 facts.add_alias(conn, club["id"], "club-landing")  # папка привязывается к теме по имени
 facts.add_fact(conn, club["id"], "task", "Выложить пост", iso(8), "model",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api, type Sync } from "./api";
 import type { HowState } from "./components/HowItWorks";
 import { RecordPanel } from "./components/RecordPanel";
@@ -9,6 +9,9 @@ import { ProjectsPage } from "./pages/ProjectsPage";
 import { TopicPage } from "./pages/TopicPage";
 import { BasePage } from "./pages/BasePage";
 import { go, pageOf, parseHash, toHash, type Route } from "./route";
+
+// Граф с Three.js — отдельный файл сборки: грузится при первом открытии раздела.
+const GraphPage = lazy(() => import("./pages/GraphPage"));
 
 export type AttTab = "overdue" | "open" | "stale" | "priorities";
 export type Step = "sources" | "records" | "facts" | "topics";
@@ -50,12 +53,17 @@ export function App() {
   return (
     <>
       <TopBar sync={sync} page={route.page} onSync={toSources} />
-      <main className="wrap">
+      <main className={route.page === "graph" ? "gmain" : "wrap"}>
         {route.page === "home" && (
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
         {route.page === "projects" && <ProjectsPage />}
         {route.page === "base" && <BasePage filters={route.filters} notify={setToast} openRecord={openRecord} />}
+        {route.page === "graph" && (
+          <Suspense fallback={<p className="gmsg hint">Загружаю граф…</p>}>
+            <GraphPage graph={route.graph} sources={sync?.sources ?? []} notify={setToast} openRecord={openRecord} />
+          </Suspense>
+        )}
         {route.page === "topic" && (
           <TopicPage key={route.name} name={route.name} sources={sync?.sources ?? []} notify={setToast} openRecord={openRecord} />
         )}
