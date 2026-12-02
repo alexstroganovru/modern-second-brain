@@ -61,6 +61,42 @@ def _folder_records(index: Dict[str, dict], links: Dict[str, dict]) -> Dict[int,
     return out
 
 
+def _records_of(conn: sqlite3.Connection, ids: List[int], index: Optional[Dict[str, dict]] = None,
+                links: Optional[Dict[str, dict]] = None):
+    """Записи темы с частями ids: (через факты, все — через факты и привязанные папки)."""
+    index = index if index is not None else folders.index(conn)
+    links = links if links is not None else folders.links(conn, index)
+    by_facts = _fact_records(conn)
+    from_facts = set().union(*(by_facts[i] for i in ids))
+    return from_facts, from_facts | {r for k, link in links.items() if link["topic_id"] in ids for r in index[k]["records"]}
+
+
+def record_ids(conn: sqlite3.Connection, name: str) -> Optional[Set[int]]:
+    """Записи темы и её частей — те же, что на странице темы. Нет темы — None."""
+    t = facts.find_topic(conn, name)
+    if t is None:
+        return None
+    _tree_rows, _total, children = _tree(conn)
+    return _records_of(conn, _subtree(children, t["id"]))[1]
+
+
+def record_topics(conn: sqlite3.Connection) -> Dict[int, List[str]]:
+    """Запись → верхние темы, к которым её относят факты и привязанные папки."""
+    tops = folders.roots(conn)
+    names = dict(conn.execute("SELECT id, name FROM topics").fetchall())
+    out: Dict[int, Set[str]] = defaultdict(set)
+    for tid, rids in _fact_records(conn).items():
+        if tid in tops:
+            for rid in rids:
+                out[rid].add(names[tops[tid]])
+    index = folders.index(conn)
+    for key, link in folders.links(conn, index).items():
+        if link["topic_id"] in tops:
+            for rid in index[key]["records"]:
+                out[rid].add(names[tops[link["topic_id"]]])
+    return {rid: sorted(v) for rid, v in out.items()}
+
+
 def topic_list(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None) -> dict:
     """Верхние темы с актуальными фактами (тема «я» первой, дальше по последней активности) и все темы для выбора."""
     tree, total, children = _tree(conn)
@@ -119,9 +155,7 @@ def topic_page(conn: sqlite3.Connection, cfg: dict, name: str, now: Optional[dat
     index = folders.index(conn)
     links = folders.links(conn, index)
     mine = [k for k, link in links.items() if link["topic_id"] in ids]
-    by_facts = _fact_records(conn)
-    from_facts = set().union(*(by_facts[i] for i in ids))
-    rids = from_facts | {r for k in mine for r in index[k]["records"]}
+    from_facts, rids = _records_of(conn, ids, index, links)
     rows = conn.execute(
         f"""SELECT id, source, COALESCE(ai_title, title) AS title, project, updated_at FROM records
             WHERE id IN ({", ".join("?" * len(rids))}) ORDER BY updated_at DESC""", list(rids)).fetchall() if rids else []
