@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import dashboard, db, folders, topic_views, views
+from . import base_views, dashboard, db, folders, topic_views, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
 DEFAULT_PORT = 8787
@@ -185,6 +185,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/facts/(\d+)/status", path)
             if method == "POST" and m:
                 return {"ok": True, "message": views.set_status(conn, int(m.group(1)), self.read_json().get("status"))}
+            if path.startswith(("/api/feed", "/api/sources", "/api/sync")):
+                return self.api_base(conn, method, path, query)
             return self.api_topics(conn, method, path)
         finally:
             conn.close()
@@ -214,6 +216,29 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/folders/([^/]+)", path)
         if method == "POST" and m:
             return dict(topic_views.folder(conn, unquote(m.group(1)), self.read_json()), ok=True)
+        raise ApiError(404, "Нет такого адреса")
+
+    # Раздел «База»: лента записей, источники, запуск синхронизации.
+    def api_base(self, conn: sqlite3.Connection, method: str, path: str, query: dict) -> dict:
+        def q(name: str) -> str:
+            return (query.get(name) or [""])[0]
+
+        filters = {"q": q("q"), "topic": q("topic"), "days": _int(q("days"), "days"), "atom_type": q("type"),
+                   "source": q("source"), "status": q("status")}
+        if method == "GET" and path == "/api/feed":
+            return base_views.feed(conn, self.app.cfg, offset=_int(q("offset"), "offset") or 0,
+                                   limit=_int(q("limit"), "limit") or base_views.PAGE, **filters)
+        if method == "GET" and path == "/api/feed/types":
+            return base_views.type_counts(conn)
+        if method == "GET" and path == "/api/feed/markdown":
+            return base_views.markdown(conn, self.app.cfg, **filters)
+        if method == "GET" and path == "/api/sources":
+            return base_views.sources(conn, self.app.cfg)
+        if method == "POST" and path == "/api/sync":
+            try:
+                return {"ok": True, "message": base_views.start_sync(self.app.cfg)}
+            except base_views.SyncError as exc:
+                raise ApiError(409, str(exc))
         raise ApiError(404, "Нет такого адреса")
 
     def read_json(self) -> dict:

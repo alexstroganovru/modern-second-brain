@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_views import make_cfg, seed  # noqa: E402
-from brain import cli, db, facts, projects, server  # noqa: E402
+from brain import base_views, cli, db, facts, projects, server  # noqa: E402
 
 
 class ServerCase(unittest.TestCase):
@@ -195,6 +195,35 @@ class TopicApiTests(ServerCase):
         self.call("/api/folders/club-landing", "POST", {"reset": True})
         self.assertEqual([f["key"] for f in self.call("/api/folders")[1]["items"]], ["club-landing"])
         self.assertEqual(self.call("/api/folders/nope", "POST", {"reset": True})[0], 400)
+
+
+class BaseApiTests(ServerCase):
+    def test_feed_filters_and_errors(self):
+        status, body, _ = self.call("/api/feed")
+        self.assertEqual((status, body["total"], len(body["items"])), (200, 2, 2))
+        self.assertEqual(self.call("/api/feed", cookie=False)[0], 401)
+        self.assertEqual(self.call("/api/feed?type=todo")[1]["total"], 1)
+        q = urllib.parse.quote("субтитры")
+        self.assertEqual([i["title"] for i in self.call(f"/api/feed?q={q}")[1]["items"]], ["Субтитры для рилса"])
+        self.assertEqual(self.call("/api/feed?type=nope")[0], 400)
+        self.assertEqual(self.call("/api/feed?topic=" + urllib.parse.quote("Нет такой"))[0], 400)
+
+    def test_types_markdown_sources(self):
+        self.assertEqual(self.call("/api/feed/types")[1]["decision"], 1)
+        md = self.call("/api/feed/markdown?type=decision")[1]
+        self.assertIn("Субтитры вшиваем через ffmpeg", md["markdown"])
+        sources = self.call("/api/sources")[1]
+        self.assertEqual(next(s for s in sources["items"] if s["source"] == "codex")["records"], 2)
+
+    def test_sync_runs_kickstart_and_reports_conflicts(self):
+        with mock.patch("brain.base_views.start_sync", return_value="Синхронизация запущена") as start:
+            status, body, _ = self.call("/api/sync", "POST", {})
+        self.assertEqual((status, body["message"]), (200, "Синхронизация запущена"))
+        start.assert_called_once()
+        with mock.patch("brain.base_views.start_sync", side_effect=base_views.SyncError("Синхронизация уже идёт")):
+            status, body, _ = self.call("/api/sync", "POST", {})
+        self.assertEqual((status, body["error"]), (409, "Синхронизация уже идёт"))
+        self.assertEqual(self.call("/api/sync", "POST", {}, headers={"Origin": "http://evil.example"})[0], 403)
 
 
 class StaticTests(ServerCase):

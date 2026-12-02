@@ -547,7 +547,7 @@ class BaseApiTests(ServerCase):
 - [ ] **Step 2: Убедиться, что тесты падают**
 
 Run: `/usr/bin/python3 -m unittest tests.test_server.BaseApiTests 2>&1 | tail -3`
-Expected: `FAILED (failures=3)` — все адреса отвечают 404.
+Expected: `FAILED (errors=3)` — `KeyError`: все адреса отвечают 404, в ответе нет нужных полей.
 
 - [ ] **Step 3: Подключить адреса**
 
