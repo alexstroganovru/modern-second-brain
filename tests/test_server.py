@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -148,6 +149,52 @@ class ApiTests(ServerCase):
         conn.close()
         self.assertEqual(self.call(path, "POST", {"status": "nope"})[0], 400)
         self.assertEqual(self.call("/api/facts/999/status", "POST", {"status": "done"})[0], 400)
+
+
+class TopicApiTests(ServerCase):
+    def path(self, name, tail=""):
+        return "/api/topics/" + urllib.parse.quote(name, safe="") + tail
+
+    def test_list_and_page(self):
+        status, body, _ = self.call("/api/topics")
+        self.assertEqual((status, [t["name"] for t in body["topics"]]), (200, ["Клуб"]))
+        self.assertEqual(self.call("/api/topics", cookie=False)[0], 401)
+        status, body, _ = self.call(self.path("клуб"))
+        self.assertEqual((status, body["name"]), (200, "Клуб"))
+        self.assertEqual(self.call(self.path("Нет такой"))[0], 404)
+
+    def test_name_with_slash(self):
+        conn = db.connect(self.cfg["db_path"])
+        facts.add_fact(conn, facts.get_or_create_topic(conn, "Коворк/Код", "project")["id"], "state", "Есть",
+                       "2026-11-20T10:00:00Z", "model")
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.call(self.path("Коворк/Код"))[1]["name"], "Коворк/Код")
+
+    def test_rename_and_back_and_errors(self):
+        status, body, _ = self.call(self.path("Клуб", "/rename"), "POST", {"name": "Клуб 2"})
+        self.assertEqual((status, body["ok"], body["name"]), (200, True, "Клуб 2"))
+        self.assertEqual(self.call(self.path("Клуб 2", "/rename"), "POST", {"name": "Клуб"})[1]["name"], "Клуб")
+        status, body, _ = self.call(self.path("Клуб", "/rename"), "POST", {"name": ""})
+        self.assertEqual(status, 400)
+        self.assertIn("имя", body["error"])
+        self.assertEqual(self.call(self.path("Клуб", "/kind"), "POST", {"kind": "self"})[0], 400)
+        self.assertEqual(self.call(self.path("Клуб", "/merge"), "POST", {"into": "Клуб"},
+                                   headers={"Origin": "http://evil.example"})[0], 403)
+
+    def test_move_fact_to_missing_topic_is_400(self):
+        status, body, _ = self.call(f"/api/facts/{self.ids['open']}/move", "POST", {"topic": "Новая"})
+        self.assertEqual(status, 400)
+        self.assertIn("не найдена", body["error"])
+
+    def test_folders_list_link_and_reset(self):
+        self.assertEqual([f["key"] for f in self.call("/api/folders")[1]["items"]], ["club-landing"])
+        status, body, _ = self.call("/api/folders/club-landing", "POST", {"topic": "Клуб"})
+        self.assertEqual((status, body["name"]), (200, "Клуб"))
+        self.assertEqual(self.call("/api/folders")[1]["items"], [])
+        self.call("/api/folders/club-landing", "POST", {"reset": True})
+        self.assertEqual([f["key"] for f in self.call("/api/folders")[1]["items"]], ["club-landing"])
+        self.assertEqual(self.call("/api/folders/nope", "POST", {"reset": True})[0], 400)
 
 
 class StaticTests(ServerCase):

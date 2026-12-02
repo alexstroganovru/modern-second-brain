@@ -22,9 +22,9 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import dashboard, db, views
+from . import dashboard, db, folders, topic_views, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
 DEFAULT_PORT = 8787
@@ -185,9 +185,36 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/facts/(\d+)/status", path)
             if method == "POST" and m:
                 return {"ok": True, "message": views.set_status(conn, int(m.group(1)), self.read_json().get("status"))}
-            raise ApiError(404, "Нет такого адреса")
+            return self.api_topics(conn, method, path)
         finally:
             conn.close()
+
+    # Раздел «Проекты»: темы, их правка и привязка папок. Имя темы и ключ папки в адресе — encodeURIComponent.
+    TOPIC_EDITS = {"rename": (topic_views.rename_topic, "name"), "parent": (topic_views.set_parent, "parent"),
+                   "kind": (topic_views.set_kind, "kind"), "merge": (topic_views.merge, "into")}
+
+    def api_topics(self, conn: sqlite3.Connection, method: str, path: str) -> dict:
+        if method == "GET" and path == "/api/topics":
+            return topic_views.topic_list(conn, self.app.cfg)
+        m = re.fullmatch(r"/api/topics/([^/]+)", path)
+        if method == "GET" and m:
+            page = topic_views.topic_page(conn, self.app.cfg, unquote(m.group(1)))
+            if page is None:
+                raise ApiError(404, "Такой темы нет")
+            return page
+        m = re.fullmatch(r"/api/topics/([^/]+)/(rename|parent|kind|merge)", path)
+        if method == "POST" and m:
+            func, field = self.TOPIC_EDITS[m.group(2)]
+            return dict(func(conn, unquote(m.group(1)), self.read_json().get(field)), ok=True)
+        m = re.fullmatch(r"/api/facts/(\d+)/move", path)
+        if method == "POST" and m:
+            return dict(topic_views.move_fact(conn, int(m.group(1)), self.read_json().get("topic")), ok=True)
+        if method == "GET" and path == "/api/folders":
+            return {"items": folders.unlinked(conn)}
+        m = re.fullmatch(r"/api/folders/([^/]+)", path)
+        if method == "POST" and m:
+            return dict(topic_views.folder(conn, unquote(m.group(1)), self.read_json()), ok=True)
+        raise ApiError(404, "Нет такого адреса")
 
     def read_json(self) -> dict:
         try:
