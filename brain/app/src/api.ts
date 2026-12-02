@@ -43,6 +43,8 @@ export type RecordCard = {
   facts: { id: number; topic: string; type: string; text: string; status: string }[];
   similar: { id: number; source: string; title: string; updated_at: string; score: number }[];
   preview: string; body_len: number;
+  status: "card" | "wait" | "err"; error: string | null; source_url: string | null;
+  artifacts: { links: { url: string; host: string; path: string }[]; files: string[]; commands: string[] };
 };
 export type SearchParams = { q: string; type: string; days: number; source: string };
 
@@ -123,6 +125,7 @@ export const api = {
     return request<SearchResult>(`/api/search?${query}`, { signal });
   },
   record: (id: number) => request<RecordCard>(`/api/records/${id}`),
+  recordBody: (id: number) => request<{ body: string }>(`/api/records/${id}/body`),
   setStatus: (id: number, status: "done" | "active" | "wrong" | "dropped") =>
     post<{ ok: boolean; message: string }>(`/api/facts/${id}/status`, { status }),
   topics: () => request<TopicList>("/api/topics"),

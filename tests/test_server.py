@@ -137,6 +137,9 @@ class ApiTests(ServerCase):
         self.assertEqual((status, body["title"]), (200, "Субтитры для рилса"))
         self.assertEqual(self.call("/api/records/999")[0], 404)
         self.assertEqual(self.call("/api/nothing")[0], 404)
+        self.assertEqual(self.call(f"/api/records/{self.a}/body")[1], {"body": "текст записи"})
+        self.assertEqual(self.call("/api/records/999/body")[0], 404)
+        self.assertEqual(self.call(f"/api/records/{self.a}/body", cookie=False)[0], 401)
 
     def test_done_and_back(self):
         path = f"/api/facts/{self.ids['open']}/status"

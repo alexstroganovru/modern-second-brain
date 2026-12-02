@@ -182,6 +182,12 @@ class Handler(BaseHTTPRequestHandler):
                 if rec is None:
                     raise ApiError(404, "Такой записи нет")
                 return rec
+            m = re.fullmatch(r"/api/records/(\d+)/body", path)
+            if method == "GET" and m:
+                body = views.record_body(conn, int(m.group(1)))
+                if body is None:
+                    raise ApiError(404, "Такой записи нет")
+                return body
             m = re.fullmatch(r"/api/facts/(\d+)/status", path)
             if method == "POST" and m:
                 return {"ok": True, "message": views.set_status(conn, int(m.group(1)), self.read_json().get("status"))}

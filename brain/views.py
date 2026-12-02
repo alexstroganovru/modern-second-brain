@@ -5,13 +5,14 @@ docs/superpowers/specs/2026-12-01-dashboard-app-design.md.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional
 
-from . import connectors, context, dashboard, facts, folders, health, pages, projects, render, topics
+from . import artifacts, connectors, context, dashboard, facts, folders, health, pages, projects, render, topics
 from . import search as search_mod
 from . import status as status_mod
 from .timeutil import age_days, parse
@@ -281,6 +282,8 @@ def record(conn: sqlite3.Connection, cfg: dict, rid: int, similar: Optional[Simi
     if r is None:
         return None
     key, name = projects.project_key(r["project"])
+    atoms = context.atoms_of(r["atoms"])
+    card = r["summarized_hash"] is not None and r["summarized_hash"] == r["content_hash"]
     linked = pages._facts(conn, "f.id IN (SELECT fact_id FROM fact_sources WHERE record_id = ?) "
                                 "AND f.status != 'dropped'", (rid,))
     return {
@@ -290,12 +293,22 @@ def record(conn: sqlite3.Connection, cfg: dict, rid: int, similar: Optional[Simi
         "summary": r["summary"],
         "questions": [line.strip() for line in (r["questions"] or "").splitlines() if line.strip()],
         "keywords": [k.strip() for k in (r["keywords"] or "").split(",") if k.strip()],
-        "atoms": [{"type": kind, "text": text} for kind, text in context.atoms_of(r["atoms"])],
+        "atoms": [{"type": kind, "text": text} for kind, text in atoms],
         "facts": [{"id": f["id"], "topic": f["topic_name"], "type": f["type"], "text": f["text"],
                    "status": f["status"]} for f in linked],
         "similar": similar.of(conn, cfg, rid) if similar is not None else [],
         "preview": r["body"][:dashboard.PREVIEW_CHARS], "body_len": len(r["body"]),
+        # Пересказ: есть, ждёт очереди или не удался; ссылка на оригинал, если источник — страница в интернете.
+        "status": "card" if card else ("err" if r["summary_error"] else "wait"), "error": r["summary_error"],
+        "source_url": r["location"] if re.match(r"https?://", r["location"] or "") else None,
+        "artifacts": artifacts.extract(r["body"], atoms, r["location"]),
     }
+
+
+def record_body(conn: sqlite3.Connection, rid: int) -> Optional[dict]:
+    """Весь текст записи — для «Показать целиком» в карточке. Самые длинные записи — около 130 тысяч знаков."""
+    row = conn.execute("SELECT body FROM records WHERE id = ?", (rid,)).fetchone()
+    return {"body": row["body"]} if row is not None else None
 
 
 def set_status(conn: sqlite3.Connection, fact_id, status) -> str:

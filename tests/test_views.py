@@ -246,6 +246,19 @@ class RecordViewTests(unittest.TestCase):
                                          "text": "Выложить пост", "status": "active"}])
         self.assertEqual((rec["preview"], rec["body_len"]), ("текст записи", 12))
         self.assertIsInstance(rec["similar"], list)
+        self.assertEqual((rec["status"], rec["error"], rec["source_url"]), ("card", None, None))
+        self.assertEqual(rec["artifacts"], {"links": [], "files": [], "commands": []})
+
+    def test_record_card_links_source_and_state(self):
+        rid = record(self.conn, "c", "2026-11-28T10:00:00Z", body="Читай https://t.me/x/1 и https://example.com/a")
+        self.conn.execute("UPDATE records SET location = 'https://t.me/x/1', summary_error = 'таймаут' WHERE id = ?",
+                          (rid,))
+        self.conn.commit()
+        rec = views.record(self.conn, self.cfg, rid)
+        self.assertEqual((rec["status"], rec["error"], rec["source_url"]), ("err", "таймаут", "https://t.me/x/1"))
+        self.assertEqual([x["url"] for x in rec["artifacts"]["links"]], ["https://example.com/a"])
+        self.assertEqual(views.record_body(self.conn, rid), {"body": "Читай https://t.me/x/1 и https://example.com/a"})
+        self.assertIsNone(views.record_body(self.conn, 999))
 
     def test_missing_record_is_none(self):
         self.assertIsNone(views.record(self.conn, self.cfg, 999))
