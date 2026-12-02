@@ -1,10 +1,14 @@
 // Адрес страницы — в хеше: пусто или #?q=… — «Сегодня», #projects — список тем, #topic/<имя> — тема,
-// #base?type=…&topic=… — «База» с фильтрами ленты. ?record=<id> открывает карточку записи поверх любой страницы.
+// #base?type=…&topic=… — «База» с фильтрами ленты, #graph?mode=all&node=t:<тема>&days=31&off=notion — «Граф».
+// ?record=<id> открывает карточку записи поверх любой страницы.
 export type BaseFilters = { q: string; topic: string; days: number; type: string; source: string; status: string };
 export const NO_FILTERS: BaseFilters = { q: "", topic: "", days: 0, type: "", source: "", status: "" };
+// Граф: режим, выбранный узел (t:<тема>, s:<источник>, r:<id>), период в днях и скрытые источники.
+export type GraphState = { mode: "map" | "all"; node: string; days: number; off: string[] };
+export const GRAPH_DAYS = [365, 91, 31];
 export type Page =
   | { page: "home"; q: string } | { page: "projects" } | { page: "topic"; name: string }
-  | { page: "base"; filters: BaseFilters };
+  | { page: "base"; filters: BaseFilters } | { page: "graph"; graph: GraphState };
 export type Route = Page & { record: number | null };
 
 export function parseHash(hash: string): Route {
@@ -24,6 +28,13 @@ export function parseHash(hash: string): Route {
       type: get("type"), source: get("source"), status: get("status"),
     } };
   }
+  if (path === "graph") {
+    const days = Number(params.get("days"));
+    return { page: "graph", record, graph: {
+      mode: params.get("mode") === "all" ? "all" : "map", node: params.get("node") ?? "",
+      days: GRAPH_DAYS.includes(days) ? days : 0, off: (params.get("off") ?? "").split(",").filter(Boolean),
+    } };
+  }
   const topic = /^topic\/(.+)$/.exec(path);
   if (topic) return { page: "topic", name: decodeURIComponent(topic[1]), record };
   return { page: "home", q: params.get("q") ?? "", record };
@@ -35,9 +46,16 @@ export function toHash(page: Page, record: number | null = null): string {
   if (page.page === "base") {
     for (const [k, v] of Object.entries(page.filters)) if (v) params.set(k, String(v));
   }
+  if (page.page === "graph") {
+    const g = page.graph;
+    if (g.mode === "all") params.set("mode", "all");
+    if (g.node) params.set("node", g.node);
+    if (g.days) params.set("days", String(g.days));
+    if (g.off.length) params.set("off", g.off.join(","));
+  }
   if (record !== null) params.set("record", String(record));
   const path = page.page === "projects" ? "projects" : page.page === "topic" ? `topic/${encodeURIComponent(page.name)}`
-    : page.page === "base" ? "base" : "";
+    : page.page === "base" ? "base" : page.page === "graph" ? "graph" : "";
   const query = params.toString();
   return `#${path}${query ? `?${query}` : ""}`;
 }
@@ -47,6 +65,7 @@ export function pageOf(route: Route): Page {
   if (route.page === "home") return { page: "home", q: route.q };
   if (route.page === "topic") return { page: "topic", name: route.name };
   if (route.page === "base") return { page: "base", filters: route.filters };
+  if (route.page === "graph") return { page: "graph", graph: route.graph };
   return { page: "projects" };
 }
 

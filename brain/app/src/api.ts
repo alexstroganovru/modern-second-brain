@@ -88,6 +88,18 @@ export type SourceRow = {
 };
 export type Sources = { items: SourceRow[]; pending: number; batch_limit: number };
 
+// Раздел «Граф» (brain/graph_views.py): записи и центры компактными массивами.
+export type GraphHub = {
+  key: string; label: string; kind: string; records: number; facts: number; last: string; by_source: [number, number][];
+};
+export type GraphData = {
+  sources: { source: string; title: string }[];
+  hubs: GraphHub[];
+  hub_links: [number, number, number, number][];          // центр, центр, общие записи, похожие записи
+  records: [number, string, number, string, number[]][];  // id, название, источник, дата, центры
+  pairs: [number, number, number][];                       // id, id, сходство
+};
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -143,6 +155,7 @@ export const api = {
   feedMarkdown: (f: BaseFilters) => request<{ markdown: string; total: number; truncated: boolean }>(`/api/feed/markdown?${feedQuery(f)}`),
   sources: () => request<Sources>("/api/sources"),
   startSync: () => post<{ ok: boolean; message: string }>("/api/sync", {}),
+  graph: () => request<GraphData>("/api/graph"),
 };
 
 function feedQuery(f: BaseFilters, extra: Record<string, number> = {}): string {

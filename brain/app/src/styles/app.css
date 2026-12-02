@@ -12,12 +12,12 @@
   --hair: var(--glass-hairline); --frost: var(--glass-frost); --wallpaper: var(--glass-wallpaper);
   --shadow: var(--shadow-1); --shadow-pop: var(--shadow-3);
   /* Цвета источников и типов фактов: палитры графиков в системе пока нет, значения из brain/web/style.css. */
-  --s1: #7C3AED; --s2: #16a070; --s3: #eb6834; --s4: #2a78d6; --s5: #e87ba4; --s6: #eda100; --s7: #008b9a;
+  --s1: #7C3AED; --s2: #16a070; --s3: #eb6834; --s4: #2a78d6; --s5: #e87ba4; --s6: #eda100; --s7: #008b9a; --s8: #5f9e1a; --s9: #a86b32; --s10: #b5179e;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --s1: #8e72f2; --s2: #199e70; --s3: #d95926; --s4: #3987e5; --s5: #d55181; --s6: #c98500; --s7: #36b7c5; }
+  :root:not([data-theme="light"]) { --s1: #8e72f2; --s2: #199e70; --s3: #d95926; --s4: #3987e5; --s5: #d55181; --s6: #c98500; --s7: #36b7c5; --s8: #7cbd34; --s9: #c48a55; --s10: #d64fc0; }
 }
-:root[data-theme="dark"] { --s1: #8e72f2; --s2: #199e70; --s3: #d95926; --s4: #3987e5; --s5: #d55181; --s6: #c98500; --s7: #36b7c5; }
+:root[data-theme="dark"] { --s1: #8e72f2; --s2: #199e70; --s3: #d95926; --s4: #3987e5; --s5: #d55181; --s6: #c98500; --s7: #36b7c5; --s8: #7cbd34; --s9: #c48a55; --s10: #d64fc0; }
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; color: var(--ink); background: var(--bg); font: 400 15px/1.5 var(--font-body); -webkit-font-smoothing: antialiased; min-height: 100vh; }

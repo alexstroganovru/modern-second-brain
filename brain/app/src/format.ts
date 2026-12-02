@@ -21,11 +21,13 @@ const date = (iso: string) => new Date(/^\d{4}-\d\d-\d\d$/.test(iso) ? `${iso}T1
 export const dm = (iso: string) => date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(".", "");
 export const hm = (iso: string) => date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
-// Цвет источника — по его месту в списке источников главного экрана.
-export function sourceColor(sources: { source: string }[], key: string): string {
+// Цвет источника — по его месту в общем списке (sync.sources): на всех страницах один и тот же.
+export const PALETTE = 10;
+export function sourceVar(sources: { source: string }[], key: string): string {
   const i = sources.findIndex((s) => s.source === key);
-  return `var(--s${(Math.max(i, 0) % 7) + 1})`;
+  return `--s${(Math.max(i, 0) % PALETTE) + 1}`;
 }
+export const sourceColor = (sources: { source: string }[], key: string) => `var(${sourceVar(sources, key)})`;
 
 export const RECORDS: Forms = ["запись", "записи", "записей"];
 
