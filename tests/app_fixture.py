@@ -29,6 +29,7 @@ card(conn, a, "[decision] Субтитры вшиваем через ffmpeg\n[to
 b = record(conn, "b", iso(2), title="Шрифты лендинга", project="~/dev/club-landing")
 card(conn, b, "[fact] Шрифт Golos", "Выбрали шрифт", "шрифт, рилс")
 club = facts.get_or_create_topic(conn, "Клуб", "project")
+facts.add_alias(conn, club["id"], "club-landing")  # папка привязывается к теме по имени
 facts.add_fact(conn, club["id"], "task", "Выложить пост", iso(8), "model",
                due=(now - timedelta(days=3)).date().isoformat(), record_id=a)
 facts.add_fact(conn, club["id"], "task", "Проверить шрифт", iso(2), "model")

@@ -45,7 +45,7 @@ try {
   // Карточка записи открывается по Enter и закрывается по Esc.
   await page.locator("#q").press("Enter");
   await page.locator(".rp h2", { hasText: "Субтитры для рилса" }).waitFor();
-  assert.match(page.url(), /#record\/\d+$/);
+  assert.match(page.url(), /#\?record=\d+$/);
   await page.keyboard.press("Escape");
   await page.locator(".rp").waitFor({ state: "detached" });
 
@@ -55,6 +55,38 @@ try {
   assert.doesNotMatch(await page.locator("#att-list").innerText(), /Выложить пост/);
   await page.locator(".toast button").click();
   await page.locator("#att-list", { hasText: "Выложить пост" }).waitFor();
+
+  // «Проекты»: тема, «Готово» и «Вернуть», переименование и «Вернуть», отвязка папки и «Вернуть», запись и «Назад».
+  const club = () => page.locator("h1").filter({ hasText: /^Клуб$/ });
+  await page.locator(".tabs button", { hasText: "Проекты" }).click();
+  await page.locator(".pcard", { hasText: "Клуб" }).click();
+  await club().waitFor();
+  assert.match(decodeURIComponent(page.url()), /#topic\/Клуб$/);
+  await page.locator("#t-task [data-done]").first().click();
+  await page.locator(".toast", { hasText: "Задача закрыта" }).waitFor();
+  assert.doesNotMatch(await page.locator("#t-task").innerText(), /Выложить пост/);
+  await page.locator(".toast button").click();
+  await page.locator("#t-task", { hasText: "Выложить пост" }).waitFor();
+
+  await page.locator(".thead .menu > button").click();
+  await page.locator(".menu-pop button", { hasText: "Переименовать" }).click();
+  await page.locator("#dname").fill("Клуб 2");
+  await page.locator("#dname").press("Enter");
+  await page.locator("h1", { hasText: "Клуб 2" }).waitFor();
+  await page.locator(".toast", { hasText: "переименована" }).locator("button").click();
+  await club().waitFor();
+
+  await page.locator('[data-unlink="club-landing"]').click();
+  await page.locator(".toast", { hasText: "отвязана" }).waitFor();
+  assert.equal(await page.locator(".folder").count(), 0);
+  await page.locator(".toast button").click();
+  await page.locator(".folder", { hasText: "club-landing" }).waitFor();
+
+  await page.locator(".rec").first().click();
+  await page.locator(".rp h2", { hasText: "Субтитры для рилса" }).waitFor();
+  await page.goBack();
+  await page.locator(".rp").waitFor({ state: "detached" });
+  await club().waitFor();
 
   // Телефон: без горизонтальной прокрутки.
   await page.setViewportSize({ width: 375, height: 812 });
