@@ -136,6 +136,13 @@ CREATE TABLE IF NOT EXISTS fact_candidates (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS fact_candidates_pending ON fact_candidates (status, valid_from);
+-- Ручная привязка папки или репозитория к теме (brain/folders.py). topic_id NULL — отвязана руками,
+-- автоматическое правило её больше не привязывает.
+CREATE TABLE IF NOT EXISTS topic_folders (
+    project_key TEXT PRIMARY KEY,
+    topic_id INTEGER,
+    updated_at TEXT NOT NULL
+);
 -- В поиске только актуальные факты.
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5 (text, topic, tokenize = 'trigram');
 """

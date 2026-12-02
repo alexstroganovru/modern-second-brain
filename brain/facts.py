@@ -320,6 +320,8 @@ def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
     if dst["parent_id"] == src["id"]:
         conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (src["parent_id"], dst["id"]))
     conn.execute("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id != ?", (dst["id"], src["id"], dst["id"]))
+    # Ручные привязки папок к source переходят к target: иначе ссылались бы на удалённую тему.
+    conn.execute("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
     conn.execute("DELETE FROM topics WHERE id = ?", (src["id"],))
     for (fact_id,) in conn.execute("SELECT id FROM facts WHERE topic_id = ?", (dst["id"],)).fetchall():
         reindex_fact(conn, fact_id)
