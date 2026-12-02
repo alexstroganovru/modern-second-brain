@@ -26,7 +26,10 @@ try {
   await ctx.route(/^https:\/\/fonts\./, (route) => route.fulfill({ contentType: "text/css", body: "" }));
   const page = await ctx.newPage();
   page.on("pageerror", (error) => failures.push(error.stack));
-  page.on("console", (message) => { if (message.type() === "error") failures.push(message.text()); });
+  // 409 сценарий вызывает сам (синхронизация «не установлена»): браузер пишет такой ответ в консоль как ошибку.
+  page.on("console", (message) => {
+    if (message.type() === "error" && !/status of 409/.test(message.text())) failures.push(message.text());
+  });
 
   await page.goto(url);
   await page.locator("#stats").waitFor({ timeout: 5000 });
@@ -87,6 +90,28 @@ try {
   await page.goBack();
   await page.locator(".rp").waitFor({ state: "detached" });
   await club().waitFor();
+
+  // «База»: тип знания и слово в адресе, карточка записи и «Назад», синхронизация (ответ сервера подменён).
+  await page.locator(".tabs button", { hasText: "База" }).click();
+  await page.locator("#feed .rcard").first().waitFor();
+  await page.locator('[data-type="todo"]').click();
+  await page.locator(".bcount", { hasText: "1 запись" }).waitFor();
+  assert.match(await page.locator("#feed").innerText(), /Проверить шрифт на телефоне/);
+  await page.locator("#bq").fill("субтитры");
+  await page.waitForURL(/q=/);
+  await page.locator(".bcount", { hasText: "1 запись" }).waitFor();
+  await page.locator("#feed .rhead").first().click();
+  await page.locator(".rp h2", { hasText: "Субтитры для рилса" }).waitFor();
+  await page.goBack();
+  await page.locator(".rp").waitFor({ state: "detached" });
+  assert.match(decodeURIComponent(page.url()), /#base\?q=субтитры&type=todo$/);
+  await page.route("**/api/sync", (route) => route.fulfill({
+    status: 409, contentType: "application/json",
+    body: JSON.stringify({ error: "Синхронизация по расписанию не установлена. Запусти в терминале: brain sync" }),
+  }));
+  await page.locator("#syncbtn").click();
+  await page.locator(".toast", { hasText: "не установлена" }).waitFor();
+  assert.equal(await page.locator("#syncbtn").isEnabled(), true);
 
   // Телефон: без горизонтальной прокрутки.
   await page.setViewportSize({ width: 375, height: 812 });
