@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import config, db, facts, pages, projects, views  # noqa: E402
+from brain import config, connectors, db, facts, pages, projects, views  # noqa: E402
 from brain import search as search_mod  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402
 
@@ -156,7 +156,10 @@ class HomeTests(unittest.TestCase):
         counts = self.home["counts"]
         self.assertEqual((counts["records"], counts["knowledge"], counts["facts"], counts["topics"]), (2, 3, 4, 1))
         self.assertEqual(counts["sources_on"], 1)
-        self.assertGreaterEqual(counts["sources_all"], 9)
+        on = [m for m in connectors.registry() if self.cfg["sources"][m["connector"]].get("enabled")]
+        self.assertEqual(counts["sources_all"], len(on))   # выключенные и пустые источники не считаем
+        self.cfg["sources"]["chatgpt_export"]["enabled"] = False
+        self.assertNotIn("chatgpt", [s["source"] for s in views.home(self.conn, self.cfg, NOW)["sources"]])
 
     def test_attention_splits_overdue_open_and_priorities(self):
         att = self.home["attention"]

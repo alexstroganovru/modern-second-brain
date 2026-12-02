@@ -72,9 +72,9 @@ def topic_stats(conn: sqlite3.Connection) -> dict:
             "top": [{"name": t["name"], "kind": t["kind"], "total": total[t["id"]]} for t in top]}
 
 
-def counts(conn: sqlite3.Connection, topics_total: int) -> dict:
-    registry = connectors.registry()
+def counts(conn: sqlite3.Connection, cfg: dict, topics_total: int) -> dict:
     with_records = {r[0] for r in conn.execute("SELECT DISTINCT source FROM records")}
+    registry = connectors.shown(cfg, with_records)
     knowledge = sum(len(context.atoms_of(r[0])) for r in conn.execute(
         "SELECT atoms FROM records WHERE atoms IS NOT NULL AND atoms != ''"))
     return {
@@ -127,7 +127,7 @@ def weekly(conn: sqlite3.Connection, now: Optional[datetime] = None) -> List[dic
     return [{"week": s.isoformat(), "count": count[s]} for s in starts]
 
 
-def sources(conn: sqlite3.Connection, now: Optional[datetime] = None) -> List[dict]:
+def sources(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None) -> List[dict]:
     total = dict(conn.execute("SELECT source, COUNT(*) FROM records GROUP BY source").fetchall())
     week = dict(conn.execute("SELECT source, COUNT(*) FROM records WHERE updated_at > ? GROUP BY source",
                              (_since(WORK_DAYS, now),)).fetchall())
@@ -137,7 +137,7 @@ def sources(conn: sqlite3.Connection, now: Optional[datetime] = None) -> List[di
     return [{"source": m["source"], "title": m["title"], "about": m["about"],
              "records": total.get(m["source"], 0), "week": week.get(m["source"], 0),
              "error": errors.get(m["connector"]), "silent_days": silent.get(m["source"])}
-            for m in connectors.registry()]
+            for m in connectors.shown(cfg, set(total))]
 
 
 def week_topics(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None,
@@ -187,12 +187,12 @@ def home(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None,
     stats = topic_stats(conn)
     return {
         "generated_at": _now(now).strftime(ISO),
-        "counts": counts(conn, stats["total"]),
+        "counts": counts(conn, cfg, stats["total"]),
         "attention": attention(conn, cfg, now),
         "changes": {"total": len(changed), "items": changed[:CHANGES_LIMIT]},
         "work": work(conn, now),
         "weekly": weekly(conn, now),
-        "sources": sources(conn, now),
+        "sources": sources(conn, cfg, now),
         "week_topics": week_topics(conn, cfg, now, similar.current() if similar is not None else None),
         "fact_types": fact_types(conn),
         "topics": stats,

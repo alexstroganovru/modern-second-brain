@@ -172,7 +172,7 @@ def sources(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None)
     seen = dashboard._files_seen(conn, cfg)
     waiting = (status_mod.read(status_mod.status_path(cfg)).get("last_sync") or {})
     items = []
-    for m in connectors.registry():
+    for m in connectors.shown(cfg, set(total)):
         s, sil, n = sync.get(m["connector"]) or {}, silence.get(m["source"]) or {}, total.get(m["source"], 0)
         items.append({
             "source": m["source"], "title": m["title"], "about": m["about"], "hint": "" if n else m["hint"],

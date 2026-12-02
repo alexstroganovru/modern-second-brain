@@ -356,7 +356,7 @@ a.plink:hover { color: var(--accent-text); text-decoration: underline; }
 .srccard { padding: 0; }
 .srcsum { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 20px; }
 .srcsum .sgroup { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
-.srcsum .dots { display: flex; gap: 6px; flex: none; }
+.srcsum .srcdots { display: flex; gap: 6px; flex: none; }
 .srcsum .txt { font-size: 14px; color: var(--ink-muted); }
 .srcsum .txt b { color: var(--ink); font-weight: 500; }
 .srcsum .txt .warn { color: var(--danger); }

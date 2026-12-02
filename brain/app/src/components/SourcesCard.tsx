@@ -40,7 +40,7 @@ export function SourcesCard({ data, run, starting, onSync }: {
     <div className="card glass srccard" id="sources">
       <div className="srcsum">
         <div className="sgroup">
-          <div className="dots">{data.items.map((s) => <span key={s.source} className={dot(s)} title={s.title} />)}</div>
+          <div className="srcdots">{data.items.map((s) => <span key={s.source} className={dot(s)} title={s.title} />)}</div>
           <span className="txt">
             <b>{working} из {data.items.length}</b> {plural(working, ["источник приносит", "источника приносят", "источников приносят"])} записи
             {errors.length > 0 && <> · <span className="warn">ошибка: {errors.map((s) => s.title).join(", ")}</span></>}

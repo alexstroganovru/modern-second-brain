@@ -122,6 +122,14 @@ class SourcesTests(BaseCase):
         self.assertEqual(by["codex"]["hint"], "")
         self.assertEqual(data["pending"], 2)
 
+    def test_only_enabled_sources_or_with_records(self):
+        self.cfg["sources"]["chatgpt_export"]["enabled"] = False
+        self.cfg["sources"]["gmail"]["enabled"] = False      # выключен, но записи из почты уже есть
+        shown = [s["source"] for s in base_views.sources(self.conn, self.cfg, NOW)["items"]]
+        self.assertNotIn("chatgpt", shown)
+        self.assertIn("gmail", shown)
+        self.assertNotIn("yandex_mail", shown)               # выключен и пуст
+
 
 class StartSyncTests(BaseCase):
     def test_kickstart_and_its_errors(self):
