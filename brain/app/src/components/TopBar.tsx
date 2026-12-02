@@ -4,8 +4,8 @@ import { dm, hm, plural } from "../format";
 import { go, type Route } from "../route";
 import { Icon } from "./Icon";
 
-// «Граф» и «База» пока открывают прежнюю панель в новой вкладке.
-const LEGACY: [string, string][] = [["Граф", "/legacy/#graph"], ["База", "/legacy/#records"]];
+// «Граф» пока открывает прежнюю панель в новой вкладке.
+const LEGACY: [string, string][] = [["Граф", "/legacy/#graph"]];
 const THEME_KEY = "brain.theme";
 
 function syncLabel(sync: Sync): string {
@@ -35,12 +35,13 @@ export function TopBar({ sync, page, onSync }: { sync: Sync | null; page: Route[
         <span className="brand">Второй мозг</span>
         <nav className="tabs" aria-label="Разделы">
           <button type="button" aria-current={page === "home" ? "page" : undefined} onClick={() => go("#")}>Сегодня</button>
-          <button type="button" aria-current={page !== "home" ? "page" : undefined} onClick={() => go("#projects")}>Проекты</button>
+          <button type="button" aria-current={page === "projects" || page === "topic" ? "page" : undefined} onClick={() => go("#projects")}>Проекты</button>
           {LEGACY.map(([name, href]) => (
             <a key={href} className="tablink" href={href} target="_blank" rel="noopener" title="Откроется прежняя панель">
               {name}<Icon name="out" />
             </a>
           ))}
+          <button type="button" aria-current={page === "base" ? "page" : undefined} onClick={() => go("#base")}>База</button>
         </nav>
         <span className="sp" />
         {sync && (

@@ -1,4 +1,5 @@
 // Запросы к серверу панели и формы его ответов (brain/views.py).
+import type { BaseFilters } from "./route";
 export type Fact = {
   id: number; topic: string; type: string; text: string; valid_from: string;
   due: string | null; overdue_days: number; age_days: number; records: number[];
@@ -72,6 +73,19 @@ export type TopicPage = {
 export type FreeFolder = { key: string; name: string; records: number; manual: boolean };
 export type Edit = { ok: boolean; message: string; name: string | null };
 
+// Раздел «База» (brain/base_views.py).
+export type FeedItem = {
+  id: number; title: string; source: string; source_title: string; folder: string; updated_at: string;
+  topics: string[]; status: "card" | "wait" | "err"; atoms: Atom[]; atoms_total: number;
+};
+export type Feed = { total: number; knowledge: number; items: FeedItem[] };
+export type SourceRow = {
+  source: string; title: string; about: string; hint: string; records: number; week: number; nocard: number;
+  waiting: number; skipped: number | null; ran: boolean; last_success: string | null; error: string | null;
+  silent_days: number | null; usual_days: number | null; quiet: boolean;
+};
+export type Sources = { items: SourceRow[]; pending: number; batch_limit: number };
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -121,7 +135,18 @@ export const api = {
   folders: () => request<{ items: FreeFolder[] }>("/api/folders"),
   linkFolder: (key: string, topic: string | null) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { topic }),
   resetFolder: (key: string) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { reset: true }),
+  feed: (f: BaseFilters, offset = 0, signal?: AbortSignal) => request<Feed>(`/api/feed?${feedQuery(f, { offset })}`, { signal }),
+  feedTypes: () => request<Record<string, number>>("/api/feed/types"),
+  feedMarkdown: (f: BaseFilters) => request<{ markdown: string; total: number; truncated: boolean }>(`/api/feed/markdown?${feedQuery(f)}`),
+  sources: () => request<Sources>("/api/sources"),
+  startSync: () => post<{ ok: boolean; message: string }>("/api/sync", {}),
 };
+
+function feedQuery(f: BaseFilters, extra: Record<string, number> = {}): string {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries({ ...f, ...extra })) if (v) query.set(k, String(v));
+  return query.toString();
+}
 
 function post<T>(path: string, body: unknown): Promise<T> {
   return request<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

@@ -7,7 +7,8 @@ import { TopBar } from "./components/TopBar";
 import { HomePage } from "./pages/HomePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { TopicPage } from "./pages/TopicPage";
-import { go, parseHash, toHash, type Page, type Route } from "./route";
+import { BasePage } from "./pages/BasePage";
+import { go, pageOf, parseHash, toHash, type Route } from "./route";
 
 export type AttTab = "overdue" | "open" | "stale" | "priorities";
 export type Step = "sources" | "records" | "facts" | "topics";
@@ -37,16 +38,14 @@ export function App() {
     return () => { alive = false; clearInterval(id); };
   }, []);
 
-  const page: Page = route.page === "home" ? { page: "home", q: route.q } : route.page === "projects" ? { page: "projects" } : { page: "topic", name: route.name };
+  const page = pageOf(route);
   const openRecord = (id: number) => go(toHash(page, id));
   const closeRecord = () => {
     history.replaceState(null, "", location.pathname + location.search + toHash(page));
     setRoute({ ...route, record: null });
   };
-  const toSources = () => {
-    setHow({ open: true, step: "sources" });
-    if (route.page !== "home") go("#");
-  };
+  // Метка синхронизации в шапке ведёт к источникам в «Базе».
+  const toSources = () => go("#base");
 
   return (
     <>
@@ -56,6 +55,7 @@ export function App() {
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
         {route.page === "projects" && <ProjectsPage />}
+        {route.page === "base" && <BasePage filters={route.filters} notify={setToast} openRecord={openRecord} />}
         {route.page === "topic" && (
           <TopicPage key={route.name} name={route.name} sources={sync?.sources ?? []} notify={setToast} openRecord={openRecord} />
         )}
