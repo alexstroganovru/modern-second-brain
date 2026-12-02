@@ -15,13 +15,14 @@ export type Sync = {
   state: string; finished_at: string | null;
   progress: { done: number; total: number; current: string | null } | null;
   errors: { source: string; error: string }[];
+  sources: string[];
 };
 export type Home = {
   generated_at: string;
   counts: { sources_on: number; sources_all: number; records: number; knowledge: number; facts: number; topics: number };
   attention: { overdue: Fact[]; open: Fact[]; stale: Fact[]; priorities: Fact[] };
   changes: { total: number; items: Change[] };
-  work: { records: number; projects: number; items: { key: string; name: string; count: number; last_title: string }[] };
+  work: { records: number; projects: number; items: { key: string; name: string; count: number; last_title: string; topic: string | null }[] };
   weekly: { week: string; count: number }[];
   sources: Source[];
   week_topics: string[];
@@ -43,6 +44,33 @@ export type RecordCard = {
   preview: string; body_len: number;
 };
 export type SearchParams = { q: string; type: string; days: number; source: string };
+
+// Раздел «Проекты» (brain/topic_views.py).
+export type TopicCard = {
+  name: string; kind: string; facts: number; open: number; overdue: number; parts: number; records: number;
+  last: string; types: Record<string, number>;
+};
+export type TopicList = {
+  topics: TopicCard[];
+  all: { name: string; kind: string; facts: number; depth: number }[];
+  folders: { total: number; linked: number; linked_records: number };
+};
+export type TopicFact = Fact & { part: string | null; stale: boolean; status: string; closed_at: string | null };
+export type FolderLink = {
+  key: string; name: string; origin: "manual" | "name" | "facts"; votes: [number, number] | null; records: number; topic: string;
+};
+export type RecordRow = { id: number; title: string; source: string; source_title: string; folder: string; updated_at: string };
+export type TopicPage = {
+  name: string; kind: string; aliases: string[]; parent: string | null;
+  parts: { name: string; facts: number }[];
+  facts: Record<string, TopicFact[]>;
+  history: TopicFact[];
+  folders: FolderLink[];
+  records: { total: number; items: RecordRow[] };
+  from_facts: number; last: string;
+};
+export type FreeFolder = { key: string; name: string; records: number; manual: boolean };
+export type Edit = { ok: boolean; message: string; name: string | null };
 
 export class ApiError extends Error {
   status: number;
@@ -81,8 +109,22 @@ export const api = {
     return request<SearchResult>(`/api/search?${query}`, { signal });
   },
   record: (id: number) => request<RecordCard>(`/api/records/${id}`),
-  setStatus: (id: number, status: "done" | "active") =>
-    request<{ ok: boolean; message: string }>(`/api/facts/${id}/status`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }),
-    }),
+  setStatus: (id: number, status: "done" | "active" | "wrong" | "dropped") =>
+    post<{ ok: boolean; message: string }>(`/api/facts/${id}/status`, { status }),
+  topics: () => request<TopicList>("/api/topics"),
+  topic: (name: string) => request<TopicPage>(topicPath(name)),
+  renameTopic: (name: string, to: string) => post<Edit>(topicPath(name, "rename"), { name: to }),
+  setParent: (name: string, parent: string | null) => post<Edit>(topicPath(name, "parent"), { parent }),
+  setKind: (name: string, kind: string) => post<Edit>(topicPath(name, "kind"), { kind }),
+  mergeTopic: (name: string, into: string) => post<Edit>(topicPath(name, "merge"), { into }),
+  moveFact: (id: number, topic: string) => post<Edit>(`/api/facts/${id}/move`, { topic }),
+  folders: () => request<{ items: FreeFolder[] }>("/api/folders"),
+  linkFolder: (key: string, topic: string | null) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { topic }),
+  resetFolder: (key: string) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { reset: true }),
 };
+
+function post<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+const topicPath = (name: string, action?: string) => `/api/topics/${encodeURIComponent(name)}${action ? `/${action}` : ""}`;

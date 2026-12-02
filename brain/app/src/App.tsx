@@ -1,144 +1,64 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Fact, type Home } from "./api";
-import { Activity } from "./components/Activity";
-import { AttentionCard } from "./components/AttentionCard";
-import { ChangesCard } from "./components/ChangesCard";
-import { HowItWorks, type HowState } from "./components/HowItWorks";
+import { useCallback, useEffect, useState } from "react";
+import { api, type Sync } from "./api";
+import type { HowState } from "./components/HowItWorks";
 import { RecordPanel } from "./components/RecordPanel";
-import { SearchHero } from "./components/SearchHero";
-import { StatStrip } from "./components/StatStrip";
 import { Toast, type ToastState } from "./components/Toast";
 import { TopBar } from "./components/TopBar";
+import { HomePage } from "./pages/HomePage";
+import { ProjectsPage } from "./pages/ProjectsPage";
+import { go, parseHash, toHash, type Page, type Route } from "./route";
 
 export type AttTab = "overdue" | "open" | "stale" | "priorities";
 export type Step = "sources" | "records" | "facts" | "topics";
 
-const message = (e: unknown) => (e instanceof ApiError ? e.message : "Не получилось загрузить данные");
-
-function Skeleton() {
-  return (
-    <div aria-busy="true" aria-label="Загрузка">
-      <div className="skel" style={{ height: 180, marginTop: 44 }} />
-      <div className="skel" style={{ height: 56, marginTop: 28 }} />
-      <div className="skel" style={{ height: 320, marginTop: 28 }} />
-    </div>
-  );
-}
-
-// Карточка записи живёт в адресе: #record/123 — её можно открыть по ссылке и закрыть кнопкой «Назад».
-const readHash = (): number | null => {
-  const m = /^#record\/(\d+)$/.exec(location.hash);
-  return m ? Number(m[1]) : null;
-};
-
 export function App() {
-  const [home, setHome] = useState<Home | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<AttTab>("overdue");
-  const picked = useRef(false);
+  const [route, setRoute] = useState<Route>(() => parseHash(location.hash));
+  const [sync, setSync] = useState<Sync | null>(null);
   const [how, setHow] = useState<HowState>({ open: false, step: null });
   const [toast, setToast] = useState<ToastState | null>(null);
   const closeToast = useCallback(() => setToast(null), []);
-  const [recordId, setRecordId] = useState<number | null>(readHash);
+
   useEffect(() => {
-    const onHash = () => setRecordId(readHash());
+    const onHash = () => { setRoute(parseHash(location.hash)); };
     addEventListener("hashchange", onHash);
     return () => removeEventListener("hashchange", onHash);
   }, []);
-  const openRecord = useCallback((id: number) => { location.hash = `record/${id}`; }, []);
-  const closeRecord = useCallback(() => {
-    history.replaceState(null, "", location.pathname + location.search);
-    setRecordId(null);
+  // Новая страница — сверху; открытие и закрытие карточки записи прокрутку не трогают.
+  const pageKey = route.page === "topic" ? `topic:${route.name}` : route.page;
+  useEffect(() => { scrollTo(0, 0); }, [pageKey]);
+
+  // Состояние синхронизации — раз в 30 секунд, на любой странице: метка в шапке и перечитывание «Сегодня».
+  useEffect(() => {
+    let alive = true;
+    const tick = () => api.status().then((s) => { if (alive) setSync(s); }).catch(() => undefined);
+    void tick();
+    const id = setInterval(tick, 30000);
+    return () => { alive = false; clearInterval(id); };
   }, []);
 
-  const load = useCallback(async () => {
-    try {
-      const data = await api.home();
-      setHome(data);
-      setError(null);
-      if (!picked.current) {
-        picked.current = true;
-        setTab(data.attention.overdue.length ? "overdue" : "open");
-      }
-    } catch (e) {
-      setError(message(e));
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
-
-  // Сервер недоступен — пробуем снова раз в 5 секунд.
-  useEffect(() => {
-    if (!error) return;
-    const id = setInterval(() => { void load(); }, 5000);
-    return () => clearInterval(id);
-  }, [error, load]);
-
-  // Раз в 30 секунд сверяем состояние синхронизации; закончилась новая — перечитываем экран.
-  const finished = home?.sync.finished_at ?? null;
-  useEffect(() => {
-    if (error) return;
-    const id = setInterval(async () => {
-      try {
-        const sync = await api.status();
-        if (sync.finished_at !== finished) void load();
-        else setHome((h) => h && { ...h, sync });
-      } catch (e) {
-        setError(message(e));
-      }
-    }, 30000);
-    return () => clearInterval(id);
-  }, [error, finished, load]);
-
-  // «Готово»: задача сразу уходит из списка; не получилось — возвращаем и говорим об этом.
-  const closeTask = async (fact: Fact) => {
-    const without = (list: Fact[]) => list.filter((f) => f.id !== fact.id);
-    setHome((h) => h && {
-      ...h, attention: { ...h.attention, overdue: without(h.attention.overdue), open: without(h.attention.open), stale: without(h.attention.stale) },
-    });
-    try {
-      await api.setStatus(fact.id, "done");
-      setToast({
-        text: "Задача закрыта",
-        action: {
-          label: "Вернуть",
-          run: () => {
-            api.setStatus(fact.id, "active").catch((e) => setToast({ text: `Не получилось вернуть задачу: ${message(e)}` })).finally(() => void load());
-          },
-        },
-      });
-    } catch (e) {
-      setToast({ text: `Не получилось закрыть задачу: ${message(e)}` });
-      void load();
-    }
+  const page: Page = route.page === "home" ? { page: "home", q: route.q } : route.page === "projects" ? { page: "projects" } : { page: "topic", name: route.name };
+  const openRecord = (id: number) => go(toHash(page, id));
+  const closeRecord = () => {
+    history.replaceState(null, "", location.pathname + location.search + toHash(page));
+    setRoute({ ...route, record: null });
   };
-  const toChanges = () => document.getElementById("changes")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const toSources = () => {
+    setHow({ open: true, step: "sources" });
+    if (route.page !== "home") go("#");
+  };
 
   return (
     <>
-      <TopBar sync={home?.sync ?? null} onSync={() => setHow({ open: true, step: "sources" })} />
+      <TopBar sync={sync} page={route.page} onSync={toSources} />
       <main className="wrap">
-        {error && <p className="banner" role="alert">{error}</p>}
-        {home ? (
-          <>
-            <SearchHero home={home} onOpen={openRecord} />
-            <StatStrip home={home} tab={tab} onTab={setTab} onWeek={toChanges} />
-            <div className="section rise">
-              <div className="sec-head"><h2>Сейчас</h2></div>
-              <div className="grid cols-2-1">
-                <AttentionCard attention={home.attention} tab={tab} onTab={setTab} onDone={closeTask} />
-                <ChangesCard changes={home.changes} />
-              </div>
-            </div>
-            <Activity home={home} />
-            <HowItWorks home={home} open={how.open} step={how.step} onChange={setHow} />
-            <footer />
-          </>
-        ) : (
-          !error && <Skeleton />
+        {route.page === "home" && (
+          <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
+        {route.page === "projects" && <ProjectsPage />}
       </main>
-      {recordId !== null && <RecordPanel id={recordId} sources={home?.sources ?? []} onClose={closeRecord} onOpen={openRecord} />}
+      {route.record !== null && (
+        <RecordPanel id={route.record} sources={(sync?.sources ?? []).map((source) => ({ source }))} onClose={closeRecord} onOpen={openRecord} />
+      )}
       {toast && <Toast {...toast} onClose={closeToast} />}
     </>
   );

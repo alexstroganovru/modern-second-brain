@@ -1,4 +1,6 @@
 // Числа, склонения и даты по-русски.
+import { ApiError } from "./api";
+
 const nf = new Intl.NumberFormat("ru-RU");
 export const n = (x: number) => nf.format(x);
 
@@ -26,3 +28,9 @@ export function sourceColor(sources: { source: string }[], key: string): string 
 }
 
 export const RECORDS: Forms = ["запись", "записи", "записей"];
+
+// Текст ошибки для уведомления: у ответа сервера — его сообщение.
+export const message = (e: unknown) => (e instanceof ApiError ? e.message : "Не получилось загрузить данные");
+
+// «ноябрь 2026» — заголовок группы записей по месяцам.
+export const monthName = (iso: string) => date(iso).toLocaleDateString("ru-RU", { month: "long", year: "numeric" }).replace(" г.", "");

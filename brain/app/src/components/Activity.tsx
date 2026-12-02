@@ -1,4 +1,5 @@
 import type { Home } from "../api";
+import { topicHref } from "../route";
 import { dm, n } from "../format";
 
 export function WeeklyChart({ weekly, id }: { weekly: Home["weekly"]; id?: string }) {
@@ -29,7 +30,7 @@ export function Activity({ home }: { home: Home }) {
             {home.work.items.length === 0 && <p className="empty">За неделю записей по проектам нет.</p>}
             {home.work.items.map((p) => (
               <div className="proj" key={p.key}>
-                <div><b>{p.name}</b><span>{p.last_title}</span></div>
+                <div><b>{p.topic ? <a className="plink" href={topicHref(p.topic)}>{p.name}</a> : p.name}</b><span>{p.last_title}</span></div>
                 <div className="bar"><i style={{ width: `${Math.round((p.count / max) * 100)}%` }} /></div>
                 <span className="num">{p.count}</span>
               </div>

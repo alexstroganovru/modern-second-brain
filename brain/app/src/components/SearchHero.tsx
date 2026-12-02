@@ -28,8 +28,8 @@ function highlight(text: string, query: string): ReactNode {
   return out;
 }
 
-export function SearchHero({ home, onOpen }: { home: Home; onOpen: (id: number) => void }) {
-  const [q, setQ] = useState("");
+export function SearchHero({ home, query = "", onOpen }: { home: Home; query?: string; onOpen: (id: number) => void }) {
+  const [q, setQ] = useState(query);
   const [type, setType] = useState("");
   const [days, setDays] = useState(0);
   const [source, setSource] = useState("");
@@ -40,6 +40,14 @@ export function SearchHero({ home, onOpen }: { home: Home; onOpen: (id: number) 
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const text = q.trim();
+
+  // Запрос пришёл из адреса (#?q=…, кнопка «Найти упоминания» на странице темы) — сразу ищем.
+  useEffect(() => {
+    if (!query) return;
+    setQ(query);
+    setOpen(true);
+    input.current?.focus();
+  }, [query]);
 
   // Запрос уходит через 150 мс после последнего нажатия; ответ на устаревший запрос отменяется.
   useEffect(() => {
