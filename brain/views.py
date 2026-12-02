@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional
 
-from . import connectors, context, dashboard, facts, health, pages, projects, render, topics
+from . import connectors, context, dashboard, facts, folders, health, pages, projects, render, topics
 from . import search as search_mod
 from . import status as status_mod
 from .timeutil import age_days, parse
@@ -87,7 +87,11 @@ def counts(conn: sqlite3.Connection, topics_total: int) -> dict:
 
 
 def work(conn: sqlite3.Connection, now: Optional[datetime] = None) -> dict:
-    """Где шла работа: записи за неделю по проектам. Проект — папка или репозиторий (projects.project_key)."""
+    """Где шла работа: записи за неделю по темам. Папка, привязанная к теме (brain/folders.py), считается
+    за верхнюю тему этой темы; непривязанная папка остаётся со своим именем."""
+    links = folders.links(conn)
+    tops = folders.roots(conn)
+    names = dict(conn.execute("SELECT id, name FROM topics").fetchall())
     groups: Dict[str, dict] = {}
     total = 0
     for r in conn.execute(
@@ -97,7 +101,11 @@ def work(conn: sqlite3.Connection, now: Optional[datetime] = None) -> dict:
         key, name = projects.project_key(r["project"])
         if not key:
             continue
-        group = groups.setdefault(key, {"key": key, "name": name, "count": 0, "last_title": r["title"]})
+        tid = (links.get(key) or {}).get("topic_id")
+        topic = names[tops.get(tid, tid)] if tid is not None else None
+        group_key = f"topic:{topic}" if topic else key
+        group = groups.setdefault(group_key, {"key": group_key, "name": topic or name, "count": 0,
+                                              "last_title": r["title"], "topic": topic})
         group["count"] += 1
     items = sorted(groups.values(), key=lambda g: -g["count"])
     return {"records": total, "projects": len(items), "items": items[:WORK_LIMIT]}
@@ -167,7 +175,9 @@ def sync_state(conn: sqlite3.Connection, cfg: dict) -> dict:
         state = "interrupted"
     errors = [{"source": r["source"], "error": r["last_error"]} for r in conn.execute(
         "SELECT source, last_error FROM sync_state WHERE last_error IS NOT NULL ORDER BY source")]
-    return {"state": state, "finished_at": st.get("finished_at"), "progress": st.get("progress"), "errors": errors}
+    # sources — порядок источников: по нему интерфейс красит записи на любой странице одинаково.
+    return {"state": state, "finished_at": st.get("finished_at"), "progress": st.get("progress"), "errors": errors,
+            "sources": [m["source"] for m in connectors.registry()]}
 
 
 def home(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None,

@@ -181,7 +181,8 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.home["changes"]["total"], 1)
         self.assertEqual(self.home["changes"]["items"][0]["kind"], "decision")
         self.assertEqual(self.home["work"], {"records": 2, "projects": 1, "items": [
-            {"key": "club-landing", "name": "club-landing", "count": 2, "last_title": "Субтитры для рилса"}]})
+            {"key": "club-landing", "name": "club-landing", "count": 2, "last_title": "Субтитры для рилса",
+             "topic": None}]})
         weekly = self.home["weekly"]
         self.assertEqual(len(weekly), 12)
         self.assertEqual(weekly[-1], {"week": "2026-11-23", "count": 2})
@@ -196,7 +197,9 @@ class HomeTests(unittest.TestCase):
             {"type": "priority", "title": "Приоритеты", "count": 1}])
         self.assertEqual(self.home["topics"], {"total": 1, "kinds": {"project": 1},
                                                "top": [{"name": "Клуб", "kind": "project", "total": 4}]})
-        self.assertEqual(self.home["sync"], {"state": "none", "finished_at": None, "progress": None, "errors": []})
+        sync = dict(self.home["sync"])
+        self.assertEqual(sync.pop("sources")[:2], ["claude_code", "codex"])
+        self.assertEqual(sync, {"state": "none", "finished_at": None, "progress": None, "errors": []})
 
 
 class SearchViewTests(unittest.TestCase):
