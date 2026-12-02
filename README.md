@@ -74,6 +74,7 @@ brain/context.py    готовый текст «что нового» и кар�
 brain/mcp_server.py инструменты для Claude/Codex: архив и слой «Сейчас»
 brain/health.py     не молчит ли источник дольше, чем для него обычно
 brain/topics.py     темы записей и похожие записи для графа панели
+brain/graph_views.py данные раздела «Граф»: центры тем и источников, связи между ними, записи
 brain/web/          исходники панели базы (brain dashboard)
 data/brain.db       сама база (в git не попадает)
 ```
@@ -475,15 +476,23 @@ menubar/build.sh --build-only                               # только сб�
   Сверху — состояние источников (таблица по ссылке «Подробно») и «Синхронизировать сейчас»: кнопка
   запускает ту же задачу расписания, что значок (`launchctl kickstart`), и показывает прогресс пересказа.
   Метка синхронизации в шапке ведёт сюда.
-- «Граф» пока открывает прежнюю панель (`/legacy/`), описанную ниже.
-- Код: `brain/server.py` (сервер), `brain/views.py`, `brain/topic_views.py` и `brain/base_views.py` (данные для JSON — те же выборки, что у страниц для ИИ),
+- **Граф** (`#graph`, в адресе режим, выбранный узел, период и скрытые источники:
+  `#graph?mode=all&node=t:<тема>&days=31&off=notion`) — 3D-граф тем и записей. «Карта»: центры — темы из
+  «Проектов», записи без темы собраны в серые центры «<Источник> без темы»; связи — общие записи и похожие
+  записи (до 6 сильнейших у центра). Клик по центру раскрывает его записи. «Все записи» — каждая запись
+  и её центры. Поиск по названиям, фильтры периода и источников, «Вписать», полный экран; панель узла:
+  у темы — сводка, «Связана с» и ссылка на тему, у записи — пересказ, похожие записи и «Открыть карточку».
+  Раскрытые темы, подписи и раскладка хранятся в браузере (`brain.graph.v2`). Без WebGL граф не строится,
+  показывается «3D недоступен в этом браузере». Данные: `GET /api/graph` (`brain/graph_views.py`); Three.js
+  и `3d-force-graph` лежат в отдельном `dist/GraphPage.js`, лицензии — в `dist/GraphPage.LICENSE.txt`.
+- Код: `brain/server.py` (сервер), `brain/views.py`, `brain/topic_views.py`, `brain/base_views.py` и `brain/graph_views.py` (данные для JSON — те же выборки, что у страниц для ИИ),
   `brain/app/` (интерфейс на React и Vite). Собранный интерфейс лежит в `brain/app/dist/`: для запуска
   Node.js не нужен.
 - Разработка интерфейса: в одном терминале `bin/brain serve --dev`, в другом `cd brain/app && npm ci && npm run dev`,
   открыть `http://localhost:5173`. Флаг `--dev` пускает Vite без токена — только на время разработки.
   После правок: `npm run build` и коммит `brain/app/dist/`.
 - Спеки: `docs/superpowers/specs/2026-12-01-dashboard-app-design.md`, `docs/superpowers/specs/2026-12-02-dashboard-projects-design.md`,
-  `docs/superpowers/specs/2026-12-02-dashboard-base-design.md`.
+  `docs/superpowers/specs/2026-12-02-dashboard-base-design.md`, `docs/superpowers/specs/2026-12-02-dashboard-graph-design.md`.
 
 ### Прежняя панель (снимок)
 
