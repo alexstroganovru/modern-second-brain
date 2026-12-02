@@ -6,6 +6,7 @@ import { Toast, type ToastState } from "./components/Toast";
 import { TopBar } from "./components/TopBar";
 import { HomePage } from "./pages/HomePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { TopicPage } from "./pages/TopicPage";
 import { go, parseHash, toHash, type Page, type Route } from "./route";
 
 export type AttTab = "overdue" | "open" | "stale" | "priorities";
@@ -55,6 +56,9 @@ export function App() {
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
         {route.page === "projects" && <ProjectsPage />}
+        {route.page === "topic" && (
+          <TopicPage key={route.name} name={route.name} sources={sync?.sources ?? []} notify={setToast} openRecord={openRecord} />
+        )}
       </main>
       {route.record !== null && (
         <RecordPanel id={route.record} sources={(sync?.sources ?? []).map((source) => ({ source }))} onClose={closeRecord} onOpen={openRecord} />
