@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SourceRow } from "../api";
 import { n, sourceColor } from "../format";
 import type { BaseFilters } from "../route";
+import { SegmentedControl } from "glisse";
 
 const TYPES: [string, string][] = [["", "Все"], ["decision", "Решения"], ["todo", "Задачи"], ["fix", "Исправления"],
   ["command", "Команды"], ["error", "Ошибки"], ["fact", "Факты"]];
@@ -33,9 +34,9 @@ export function FeedFilters({ filters, types, topics, sources, onChange }: {
           <option value="">Все темы</option>
           {topics.map((t) => <option key={t.name} value={t.name}>{"  ".repeat(t.depth)}{t.name}</option>)}
         </select>
-        <div className="seg" role="group" aria-label="Период">
-          {DAYS.map(([v, t]) => <button key={v} type="button" aria-pressed={filters.days === v} onClick={() => onChange({ days: v })}>{t}</button>)}
-        </div>
+        <SegmentedControl className="gseg" size="md" aria-label="Период" value={String(filters.days)}
+          onValueChange={(v) => onChange({ days: Number(v) })}
+          items={DAYS.map(([v, t]) => ({ value: String(v), label: t }))} />
       </div>
       <div className="chips" role="group" aria-label="Тип знания">
         {TYPES.map(([v, t]) => (

@@ -62,7 +62,7 @@ try {
 
   // «Проекты»: тема, «Готово» и «Вернуть», переименование и «Вернуть», отвязка папки и «Вернуть», запись и «Назад».
   const club = () => page.locator("h1").filter({ hasText: /^Клуб$/ });
-  await page.locator(".tabs button", { hasText: "Проекты" }).click();
+  await page.locator(".lg-sidebar-menu-button", { hasText: "Проекты" }).click();
   await page.locator(".pcard", { hasText: "Клуб" }).click();
   await club().waitFor();
   assert.match(decodeURIComponent(page.url()), /#topic\/Клуб$/);
@@ -93,7 +93,7 @@ try {
   await club().waitFor();
 
   // «База»: тип знания и слово в адресе, карточка записи и «Назад», синхронизация (ответ сервера подменён).
-  await page.locator(".tabs button", { hasText: "База" }).click();
+  await page.locator(".lg-sidebar-menu-button", { hasText: "База" }).click();
   await page.locator("#feed .rcard").first().waitFor();
   await page.locator('[data-type="todo"]').click();
   await page.locator(".bcount", { hasText: "1 запись" }).waitFor();
@@ -116,7 +116,7 @@ try {
 
   // «Граф»: карта, тема из поиска раскрывает записи, запись и «Назад», карточка, «Все записи», фильтр источника.
   // Узлы выбираются поиском: клик по точке холста в браузере без экрана ненадёжен.
-  await page.locator(".tabs button", { hasText: "Граф" }).click();
+  await page.locator(".lg-sidebar-menu-button", { hasText: "Граф" }).click();
   await page.locator(".gcanvas canvas").waitFor();
   await page.locator("#gstat", { hasText: "1 тема" }).waitFor();
   assert.match(await page.locator("#gstat").innerText(), /1 группа без темы/);
@@ -136,7 +136,7 @@ try {
   await page.keyboard.press("Escape");
   await page.locator(".rp").waitFor({ state: "detached" });
   await page.locator(".gpanel h2", { hasText: "Субтитры для рилса" }).waitFor();
-  await page.locator(".gbar .seg button", { hasText: "Все записи" }).click();
+  await page.locator(".gbar .gseg [role=radio]", { hasText: "Все записи" }).click();
   await page.locator("#gstat", { hasText: "3 записи" }).waitFor();
   await page.locator("#gfbtn").click();
   await page.locator(".gpop label", { hasText: "Gmail" }).click();
@@ -159,7 +159,9 @@ try {
   // Телефон: без горизонтальной прокрутки — на «Графе» и в «Базе».
   await page.setViewportSize({ width: 375, height: 812 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-  await page.locator(".tabs button", { hasText: "База" }).click();
+  // На узком экране сайдбар спрятан: сначала открыть его кнопкой.
+  await page.locator(".lg-sidebar-trigger").first().click();
+  await page.locator(".lg-sidebar-menu-button", { hasText: "База" }).click();
   await page.locator("#feed .rcard").first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 

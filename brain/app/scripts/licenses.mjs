@@ -5,7 +5,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const ROOTS = ["3d-force-graph", "three", "three-spritetext", "d3-force-3d"];
+// glisse — в app.js (эксперимент с темой Glisse), его MIT-лицензия лежит в том же файле.
+const ROOTS = ["3d-force-graph", "three", "three-spritetext", "d3-force-3d", "glisse"];
 const FILES = ["LICENSE", "LICENSE.txt", "LICENSE.md", "license", "license.txt", "license.md", "LICENCE"];
 
 const seen = new Map();

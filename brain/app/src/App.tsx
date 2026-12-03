@@ -3,7 +3,7 @@ import { api, type Sync } from "./api";
 import type { HowState } from "./components/HowItWorks";
 import { RecordPanel } from "./components/RecordPanel";
 import { Toast, type ToastState } from "./components/Toast";
-import { TopBar } from "./components/TopBar";
+import { Shell } from "./components/Shell";
 import { HomePage } from "./pages/HomePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { TopicPage } from "./pages/TopicPage";
@@ -52,7 +52,7 @@ export function App() {
 
   return (
     <>
-      <TopBar sync={sync} page={route.page} onSync={toSources} />
+      <Shell sync={sync} page={route.page} onSync={toSources}>
       <main className={route.page === "graph" ? "gmain" : "wrap"}>
         {route.page === "home" && (
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
@@ -68,6 +68,7 @@ export function App() {
           <TopicPage key={route.name} name={route.name} sources={sync?.sources ?? []} notify={setToast} openRecord={openRecord} />
         )}
       </main>
+      </Shell>
       {route.record !== null && (
         <RecordPanel id={route.record} sources={(sync?.sources ?? []).map((source) => ({ source }))} onClose={closeRecord} onOpen={openRecord} />
       )}

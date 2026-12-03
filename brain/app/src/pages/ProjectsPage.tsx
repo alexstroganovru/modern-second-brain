@@ -3,6 +3,7 @@ import { api, type TopicCard, type TopicList } from "../api";
 import { dm, message, n, plural, RECORDS, words } from "../format";
 import { FACT_TYPES, FACTS, KIND, PARTS } from "../labels";
 import { go, topicHref } from "../route";
+import { SegmentedControl } from "glisse";
 
 const FILTERS: [string, string][] = [["all", "Все"], ["project", "Проекты"], ["person", "Люди"], ["area", "Области"]];
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е");
@@ -64,11 +65,9 @@ export function ProjectsPage() {
         </p>
       </header>
       <div className="ptools">
-        <div className="seg" role="group" aria-label="Вид темы">
-          {FILTERS.map(([k, name]) => (
-            <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>{name}<span className="num">{count(k)}</span></button>
-          ))}
-        </div>
+        <SegmentedControl className="gseg" size="md" aria-label="Вид темы" value={kind}
+          onValueChange={(v) => setKind(v as typeof kind)}
+          items={FILTERS.map(([k, name]) => ({ value: k, label: <>{name}<span className="num">{count(k)}</span></> }))} />
         <input type="search" id="pq" placeholder="Найти тему" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Найти тему" />
         <span className="hint">свежие сверху</span>
       </div>

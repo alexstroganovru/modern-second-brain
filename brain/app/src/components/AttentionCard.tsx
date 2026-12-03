@@ -3,6 +3,7 @@ import type { Fact, Home } from "../api";
 import type { AttTab } from "../App";
 import { dm } from "../format";
 import { Icon } from "./Icon";
+import { SegmentedControl } from "glisse";
 
 const TABS: [AttTab, string][] = [["overdue", "Просрочено"], ["open", "В работе"], ["stale", "Без движения"], ["priorities", "Приоритеты"]];
 const EMPTY: Record<AttTab, string> = {
@@ -32,13 +33,9 @@ export function AttentionCard({ attention, tab, onTab, onDone }: {
     <div className="card glass" id="attention">
       <div className="card-head">
         <h3>Требует внимания</h3>
-        <div className="seg" role="group" aria-label="Что показать">
-          {tabs.map(([id, name]) => (
-            <button key={id} type="button" aria-pressed={id === tab} onClick={() => onTab(id)}>
-              {name}<span className="num">{attention[id].length}</span>
-            </button>
-          ))}
-        </div>
+        <SegmentedControl className="gseg" size="sm" aria-label="Что показать" value={tab}
+          onValueChange={(v) => onTab(v as typeof tab)}
+          items={tabs.map(([id, name]) => ({ value: id, label: <>{name}<span className="num">{attention[id].length}</span></> }))} />
       </div>
       <div id="att-list">
         {shown.length === 0 && <p className="empty">{EMPTY[tab]}</p>}

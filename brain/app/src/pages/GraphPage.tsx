@@ -7,6 +7,7 @@ import { dm, message, n, RECORDS, sourceVar, words } from "../format";
 import { find, isHub, model, passer, unplace, visible, type GNode, type Mode, type Model, type View } from "../graph/data";
 import { createScene, webglOk, type Labels, type Scene } from "../graph/scene";
 import { toHash, type GraphState } from "../route";
+import { SegmentedControl } from "glisse";
 
 const STORE = "brain.graph.v2";
 const PERIODS: [number, string][] = [[0, "Всё время"], [365, "Год"], [91, "3 месяца"], [31, "Месяц"]];
@@ -259,10 +260,12 @@ export default function GraphPage({ graph, sources, notify, openRecord }: {
             </ul>
           )}
         </div>
-        <div className="seg glass" role="group" aria-label="Что показать">
-          <button type="button" aria-pressed={graph.mode === "map"} onClick={() => nav({ mode: "map" })} title="Темы и записи без темы, сгруппированные по источнику">Карта</button>
-          <button type="button" aria-pressed={graph.mode === "all"} onClick={() => nav({ mode: "all" })} title="Каждая запись отдельной точкой">Все записи</button>
-        </div>
+        <SegmentedControl className="gseg" size="md" aria-label="Что показать" value={graph.mode}
+          onValueChange={(v) => nav({ mode: v as typeof graph.mode })}
+          items={[
+            { value: "map", label: <span title="Темы и записи без темы, сгруппированные по источнику">Карта</span> },
+            { value: "all", label: <span title="Каждая запись отдельной точкой">Все записи</span> },
+          ]} />
         <div className="gfilters">
           <button className="gbtn glass" type="button" id="gfbtn" aria-expanded={fOpen} onClick={() => setFOpen(!fOpen)}>
             Фильтры{filters > 0 && <span className="num">{filters}</span>}
