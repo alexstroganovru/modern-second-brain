@@ -234,3 +234,9 @@ kbd { border: 0; background: var(--g-field); border-radius: 6px; color: var(--in
   #attention .gseg { --lg-tab-width: 92px; }
   .gseg .num { display: none; }
 }
+/* Узкая карточка «Требует внимания»: сегмент без счётчиков */
+#attention { container-type: inline-size; }
+@container (max-width: 420px) {
+  #attention .gseg { --lg-tab-width: 94px; }
+  #attention .gseg .num { display: none; }
+}
