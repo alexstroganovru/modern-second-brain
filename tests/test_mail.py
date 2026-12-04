@@ -36,7 +36,7 @@ class SecretReadTests(unittest.TestCase):
     def test_missing_password_explains_how_to_add(self):
         with self.assertRaises(RuntimeError) as ctx:
             secret_store.get("brain-mail", "me@x.ru", [sys.executable, "-c", "import sys; sys.exit(44)"])
-        self.assertIn("security add-generic-password -s brain-mail -a me@x.ru -w", str(ctx.exception))
+        self.assertIn("security add-generic-password -U -s brain-mail -a me@x.ru -w", str(ctx.exception))
 
 
 class MailSetupTests(unittest.TestCase):
@@ -487,7 +487,7 @@ class GmailTests(MailCase):
         self.cfg["sources"]["gmail"]["password_command"] = [sys.executable, "-c", "import sys; sys.exit(44)"]
         self.sync()
         self.assertIn("Gmail: нет пароля в связке ключей", self.last_error())
-        self.assertIn("security add-generic-password -s brain-mail -a me@gmail.com -w", self.last_error())
+        self.assertIn("security add-generic-password -U -s brain-mail -a me@gmail.com -w", self.last_error())
 
         def refuse(connector, address, secret):
             raise AuthFailed("[AUTHENTICATIONFAILED]")

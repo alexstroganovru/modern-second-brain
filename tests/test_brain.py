@@ -1475,7 +1475,7 @@ class YouTubeTests(unittest.TestCase):
         self.cfg["sources"]["youtube"].update(channels=["@mine"], key_command=[sys.executable, "-c", "raise SystemExit(1)"])
         with self.assertRaises(RuntimeError) as err:
             list(self.connector(self.cfg).fetch(None))
-        self.assertIn("security add-generic-password -s brain-youtube -a default -w", str(err.exception))
+        self.assertIn("security add-generic-password -U -s brain-youtube -a default -w", str(err.exception))
 
     def test_channel_spec_and_sync(self):
         from brain.connectors.youtube import channel_query

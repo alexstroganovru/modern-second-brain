@@ -157,7 +157,7 @@ class SetupViewsTests(unittest.TestCase):
                                                        "secrets": {"password": "abcd"}})
         self.assertFalse(result["check"]["ok"])
         self.assertIn("связка ключей не приняла запись", result["check"]["text"])
-        self.assertEqual(result["check"]["command"], "security add-generic-password -s brain-mail -a me@example.com -w")
+        self.assertEqual(result["check"]["command"], "security add-generic-password -U -s brain-mail -a me@example.com -w")
         self.assertFalse(self.stored()["sources"]["gmail"]["enabled"])
 
     def test_bad_requests(self):

@@ -7,6 +7,7 @@ BRAIN_SECURITY подменяет программу связки ключей �
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from typing import List, Optional
 
@@ -16,7 +17,7 @@ TIMEOUT = 20
 
 def add_command(service: str, account: str) -> str:
     """Ручная команда: она сама спросит секрет, в историю терминала он не попадёт."""
-    return f"security add-generic-password -s {service} -a {account} -w"
+    return f"security add-generic-password -U -s {shlex.quote(service)} -a {shlex.quote(account)} -w"
 
 
 def _security() -> str:
@@ -63,5 +64,7 @@ def put(service: str, account: str, secret: str, command: Optional[List[str]] = 
     line = f"add-generic-password -U -s {_quote(service)} -a {_quote(account)} -w {_quote(secret)}\n"
     out = _run(command or [_security(), "-i"], stdin=line)
     problem = out.stderr.strip()
+    if secret:
+        problem = problem.replace(secret, "***")  # security может повторить введённую строку в ошибке
     if out.returncode != 0 or problem:
         raise RuntimeError(f"связка ключей не приняла запись ({problem or out.returncode})")

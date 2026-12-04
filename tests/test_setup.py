@@ -52,6 +52,19 @@ class SecretStoreTests(unittest.TestCase):
             secret_store.put("brain-x", "me", "token", command=[str(fake)])
         self.assertIn("not allowed", str(ctx.exception))
 
+    def test_refusal_message_never_contains_the_secret(self):
+        fake = fake_command(self.tmp, 'cat >/dev/null\necho "rejected: sekret-token-123" >&2\nexit 1\n')
+        with self.assertRaises(RuntimeError) as ctx:
+            secret_store.put("brain-x", "me", "sekret-token-123", command=[str(fake)])
+        self.assertNotIn("sekret-token-123", str(ctx.exception))
+        self.assertIn("rejected: ***", str(ctx.exception))
+
+    def test_add_command_quotes_and_updates_existing(self):
+        self.assertEqual(secret_store.add_command("brain-mail", "me@x.ru"),
+                         "security add-generic-password -U -s brain-mail -a me@x.ru -w")
+        self.assertEqual(secret_store.add_command("a b", "it's"),
+                         "security add-generic-password -U -s 'a b' -a 'it'\"'\"'s' -w")
+
     def test_get_and_exists(self):
         self.assertEqual(secret_store.get("brain-x", "me", [sys.executable, "-c", "print('t-1')"]), "t-1")
         self.assertTrue(secret_store.exists("brain-x", "me", [sys.executable, "-c", "pass"]))
@@ -60,7 +73,7 @@ class SecretStoreTests(unittest.TestCase):
     def test_missing_secret_explains_how_to_add(self):
         with self.assertRaises(RuntimeError) as ctx:
             secret_store.get("brain-mail", "me@x.ru", [sys.executable, "-c", "raise SystemExit(44)"])
-        self.assertIn("security add-generic-password -s brain-mail -a me@x.ru -w", str(ctx.exception))
+        self.assertIn("security add-generic-password -U -s brain-mail -a me@x.ru -w", str(ctx.exception))
 
 
 class ConfigWriteTests(unittest.TestCase):
