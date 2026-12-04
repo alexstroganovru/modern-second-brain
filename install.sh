@@ -2,7 +2,8 @@
 # Установка второго мозга одной командой:
 #   curl -fsSL https://raw.githubusercontent.com/vladilenm/modern-second-brain/main/install.sh | sh
 # Повторный запуск обновляет код; данные (data/, config.json, inbox/) не трогаются.
-# BRAIN_HOME — куда ставить (~/brain), BRAIN_REF — ветка (main).
+# В конце собирает значок BrainBar и открывает в браузере экран «Настройка».
+# BRAIN_HOME — куда ставить (~/brain), BRAIN_REF — ветка (main), BRAIN_NO_SETUP=1 — без значка и браузера.
 set -eu
 
 REPO="${BRAIN_REPO:-https://github.com/vladilenm/modern-second-brain.git}"
@@ -66,7 +67,23 @@ case ":$PATH:" in
 esac
 
 say "Установлено: $TARGET"
-if [ -z "${BRAIN_NO_SETUP:-}" ] && tty_ok; then
-    exec "$TARGET/bin/brain" setup </dev/tty >/dev/tty
+if [ -n "${BRAIN_NO_SETUP:-}" ]; then
+    say "Дальше: $TARGET/bin/brain serve --open — откроет настройку в браузере"
+    exit 0
 fi
-say "Дальше: $TARGET/bin/brain setup"
+
+# Значок в строке меню: из него панель открывается потом («Открыть базу»). Не собрался — установка идёт дальше.
+APP="$HOME/Applications/BrainBar.app"
+say "Собираю значок в строке меню (около минуты)…"
+if "$TARGET/menubar/build.sh" >/dev/null 2>&1; then
+    [ -d "$APP" ] && open "$APP" 2>/dev/null || true
+    say "Значок в строке меню готов: «Открыть базу» открывает панель."
+else
+    say "Значок собрать не получилось — панель открывается командой: brain serve --open"
+fi
+
+# Сервер панели — в фоне, чтобы терминал (и агент, который ставит по SETUP.md) не ждал. Дальше — в браузере.
+LOG="$HOME/Library/Logs/brain-serve.log"
+mkdir -p "$(dirname "$LOG")"
+nohup "$TARGET/bin/brain" serve --open >>"$LOG" 2>&1 &
+say "Открываю настройку в браузере. Если не открылась: $TARGET/bin/brain serve --open"

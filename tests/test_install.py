@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -29,9 +30,11 @@ class InstallTests(unittest.TestCase):
         subprocess.run(GIT + ["-C", str(self.repo), "add", "."], check=True)
         subprocess.run(GIT + ["-C", str(self.repo), "commit", "-qm", "init"], check=True)
 
-    def install(self, target=None):
-        env = dict(os.environ, HOME=str(self.home), BRAIN_REPO=str(self.repo), BRAIN_NO_TTY="1", BRAIN_NO_SETUP="1",
+    def install(self, target=None, open_panel=False):
+        env = dict(os.environ, HOME=str(self.home), BRAIN_REPO=str(self.repo), BRAIN_NO_TTY="1",
                    BRAIN_HOME=str(target or self.home / "brain"), BRAIN_BIN_DIR=str(self.home / ".local" / "bin"))
+        if not open_panel:
+            env["BRAIN_NO_SETUP"] = "1"
         return subprocess.run(["sh", str(ROOT / "install.sh")], env=env, capture_output=True, text=True, timeout=60)
 
     def test_fresh_install_then_update(self):
@@ -47,6 +50,38 @@ class InstallTests(unittest.TestCase):
         second = self.install()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("Обновляю", second.stdout)
+
+    def test_last_step_builds_menubar_and_opens_setup_in_browser(self):
+        # Заглушки: сборка значка отмечает себя, brain записывает свои аргументы — сервер панели в фоне.
+        (self.repo / "menubar").mkdir()
+        build = self.repo / "menubar" / "build.sh"
+        build.write_text('#!/bin/sh\ntouch "$HOME/menubar-built"\n')
+        build.chmod(0o755)
+        (self.repo / "bin" / "brain").write_text('#!/bin/sh\necho "$@" > "$HOME/brain-args"\n')
+        (self.repo / "bin" / "brain").chmod(0o755)
+        subprocess.run(GIT + ["-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(GIT + ["-C", str(self.repo), "commit", "-qm", "stubs"], check=True)
+        result = self.install(open_panel=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / "menubar-built").exists())
+        args = self.home / "brain-args"
+        for _ in range(50):  # сервер панели запускается в фоне
+            if args.exists():
+                break
+            time.sleep(0.1)
+        self.assertEqual(args.read_text().strip(), "serve --open")
+        self.assertIn("настройку в браузере", result.stdout)
+
+    def test_menubar_failure_does_not_stop_install(self):
+        (self.repo / "menubar").mkdir()
+        build = self.repo / "menubar" / "build.sh"
+        build.write_text("#!/bin/sh\nexit 1\n")
+        build.chmod(0o755)
+        subprocess.run(GIT + ["-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(GIT + ["-C", str(self.repo), "commit", "-qm", "broken build"], check=True)
+        result = self.install(open_panel=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Значок собрать не получилось", result.stdout)
 
     def test_refuses_foreign_folder(self):
         (self.home / "brain").mkdir()
@@ -70,11 +105,20 @@ class InstallTests(unittest.TestCase):
 class RepoHygieneTests(unittest.TestCase):
     """В том, что ставится людям, нет путей и меток автора. Прежнюю метку знает только autostart.py — чтобы снять её."""
     PATTERNS = ("/Users/vladilen", "com.vladilen")
+    DOCS = ("README.md", "SETUP.md", "docs/sources.md", "docs/development.md")
+
+    def shipped(self):
+        return subprocess.run(["git", "-C", str(ROOT), "ls-files", "bin", "brain", "menubar", "install.sh",
+                               "config.example.json", *self.DOCS],
+                              capture_output=True, text=True, check=True).stdout.split()
+
+    def test_docs_point_to_panel_not_old_wizard(self):
+        found = [name for name in self.DOCS if "brain setup" in (ROOT / name).read_text(encoding="utf-8")]
+        self.assertEqual(found, [])
+        self.assertIn("Никогда не проси ключи, пароли и токены в чате", (ROOT / "SETUP.md").read_text(encoding="utf-8"))
 
     def test_no_personal_paths(self):
-        files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "bin", "brain", "menubar", "install.sh",
-                                "config.example.json", "README.md", "docs/sources.md", "docs/development.md"],
-                               capture_output=True, text=True, check=True).stdout.split()
+        files = self.shipped()
         found = []
         for name in files:
             if name in ("brain/autostart.py", "brain/web/graph-vendor.js"):
