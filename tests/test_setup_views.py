@@ -12,6 +12,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import base_views, config, connectors, llm_settings, secret_store, setup_views  # noqa: E402
 from brain.connectors.github import GitHubConnector  # noqa: E402
 from brain.connectors.gmail import GmailConnector  # noqa: E402

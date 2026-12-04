@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_views import make_cfg, seed  # noqa: E402
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import base_views, cli, db, facts, projects, server, setup_views  # noqa: E402
 
 

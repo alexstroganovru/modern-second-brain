@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from test_brain import make_cfg, write_jsonl
 from brain import db, search, sync
 from brain.connectors.kimi import KimiConnector

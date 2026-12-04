@@ -11,6 +11,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import config, db, llm_settings, status
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import config, connectors, db, facts, pages, projects, views  # noqa: E402
 from brain import search as search_mod  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402

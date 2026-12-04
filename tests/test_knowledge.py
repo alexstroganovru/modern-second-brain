@@ -16,6 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import cli, config, consolidate, db, facts, mcp_server, pages, summarize  # noqa: E402
 from brain import sync as sync_mod  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402

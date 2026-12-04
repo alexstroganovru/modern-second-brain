@@ -10,6 +10,7 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import config, connectors, db, search, summarize, sync
 from brain.redact import MASK, redact
 

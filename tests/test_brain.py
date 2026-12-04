@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 NOW = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
 
+import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import config, db, status, summarize  # noqa: E402
 from brain import connectors  # noqa: E402
 from brain import search as search_mod  # noqa: E402
