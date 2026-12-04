@@ -141,8 +141,8 @@ class StartSyncTests(BaseCase):
 
         self.assertEqual(base_views.start_sync(self.cfg, run=ok), "Синхронизация запущена")
         self.assertEqual(calls[0][:2], ["/bin/launchctl", "kickstart"])
-        self.assertTrue(calls[0][2].endswith("/" + base_views.SYNC_AGENT))
-        with self.assertRaisesRegex(base_views.SyncError, "не установлена"):
+        self.assertTrue(calls[0][2].endswith("/local.brain.sync"))  # та же задача, что включает autostart
+        with self.assertRaisesRegex(base_views.SyncError, "Фоновая синхронизация выключена"):
             base_views.start_sync(self.cfg, run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 113, "", "нет"))
         status_mod.status_path(self.cfg).write_text(json.dumps({"state": "sync", "pid": os.getpid()}))
         with self.assertRaisesRegex(base_views.SyncError, "уже идёт"):

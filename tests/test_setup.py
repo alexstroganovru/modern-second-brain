@@ -1,7 +1,6 @@
-"""Мастер настройки и всё, на чём он стоит: секреты, запись конфига, ввод, автозапуск, команды CLI."""
+"""Основа настройки: секреты, запись конфига, контракт коннектора, автозапуск, команды CLI."""
 from __future__ import annotations
 
-import curses
 import io
 import json
 import os
@@ -16,7 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from brain import autostart, cli, config, connectors, secret_store, ui, wizard  # noqa: E402
+from brain import autostart, cli, config, connectors, secret_store  # noqa: E402
 from brain.connectors.base import Connector, Field  # noqa: E402
 from brain.connectors.chatgpt_export import ChatGPTExportConnector  # noqa: E402
 from brain.connectors.claude_code import ClaudeCodeConnector  # noqa: E402
@@ -135,60 +134,6 @@ class SetupContractTests(unittest.TestCase):
         self.assertEqual(Connector(self.cfg).check(), "настройка не требуется")
 
 
-def text_ui(*lines, secrets=()):
-    answers = iter(secrets)
-    out = io.StringIO()
-    return ui.TextUi(io.StringIO("".join(line + "\n" for line in lines)), out, secret=lambda _: next(answers)), out
-
-
-class TextUiTests(unittest.TestCase):
-    def test_ask_keeps_default_on_enter(self):
-        term, _ = text_ui("", "новое")
-        self.assertEqual(term.ask("Адрес", default="a@b.c"), "a@b.c")
-        self.assertEqual(term.ask("Адрес", default="a@b.c"), "новое")
-
-    def test_confirm_understands_russian_and_english(self):
-        term, out = text_ui("", "н", "y", "может", "да")
-        self.assertTrue(term.confirm("Включить?", True))
-        self.assertFalse(term.confirm("Включить?", True))
-        self.assertTrue(term.confirm("Включить?", False))
-        self.assertTrue(term.confirm("Включить?", False))
-        self.assertIn("Ответь «д» или «н»", out.getvalue())
-
-    def test_choose_returns_index(self):
-        term, _ = text_ui("7", "2", "")
-        self.assertEqual(term.choose("Что?", ["а", "б", "в"]), 1)
-        self.assertEqual(term.choose("Что?", ["а", "б", "в"], default=2), 2)
-
-    def test_checklist_toggles_numbers_until_enter(self):
-        term, out = text_ui("2 3", "3", "")
-        chosen = term.checklist("Источники", [("A", "найдено"), ("B", ""), ("C", "")], {0})
-        self.assertEqual(chosen, [0, 1])
-        self.assertIn("[x]  1. A", out.getvalue())
-
-    def test_secret_goes_through_secret_reader(self):
-        term, out = text_ui(secrets=["  tok-1 "])
-        self.assertEqual(term.ask_secret("Токен"), "tok-1")
-        self.assertNotIn("tok-1", out.getvalue())
-
-    def test_end_of_input_stops(self):
-        term, _ = text_ui()
-        with self.assertRaises(EOFError):
-            term.ask("Адрес")
-
-
-class ChecklistTests(unittest.TestCase):
-    def test_keys_move_toggle_and_finish(self):
-        state = ui.Checklist([("A", ""), ("B", "x")], {0})
-        self.assertFalse(state.press(curses.KEY_DOWN))
-        self.assertFalse(state.press(ord(" ")))
-        self.assertEqual(state.checked, {0, 1})
-        self.assertFalse(state.press(curses.KEY_DOWN))  # по кругу наверх
-        self.assertEqual(state.pos, 0)
-        self.assertTrue(state.press(10))
-        self.assertEqual(state.lines()[0], "> [x] A")
-
-
 class AutostartTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -249,136 +194,3 @@ class CliCommandTests(unittest.TestCase):
         with mock.patch.object(autostart, "enabled", return_value=False), redirect_stdout(out):
             self.assertEqual(cli.main(["autostart", "status"]), 0)
         self.assertIn("выключен", out.getvalue())
-
-
-class FakeFiles(Connector):
-    name = source = "fake_files"
-    title = "Файлы"
-
-    def detect(self):
-        return "3 разговора"
-
-    def check(self):
-        return "3 разговора"
-
-
-class FakeToken(Connector):
-    name = source = "fake_token"
-    title = "Сервис"
-    setup_help = "Возьми токен на example.com"
-    secret_service = "brain-fake"
-    setup_fields = (Field("channels", "Каналы", kind="list", required=True), Field("token", "Токен", kind="secret"))
-    results: list = []  # что вернёт check по очереди: строка — успех, исключение — ошибка
-
-    def check(self):
-        result = FakeToken.results.pop(0)
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-
-class FakeActions:
-    def __init__(self):
-        self.calls = []
-
-    def enable_autostart(self):
-        self.calls.append("autostart")
-        return "включён"
-
-    def disable_autostart(self):
-        self.calls.append("autostart off")
-        return "выключен"
-
-    def autostart_enabled(self):
-        return False
-
-    def build_menubar(self):
-        self.calls.append("menubar")
-
-    def first_sync(self):
-        self.calls.append("sync")
-
-
-class WizardTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
-        self.path = self.dir / "config.json"
-        self.secrets = {}
-        for patcher in (
-            mock.patch.dict(os.environ, {"BRAIN_CONFIG": str(self.path), "BRAIN_LLM_API_KEY": "",
-                                         "BRAIN_DB": str(self.dir / "brain.db")}),
-            mock.patch.dict(connectors.ALL, {"fake_files": FakeFiles, "fake_token": FakeToken}, clear=True),
-            mock.patch.object(wizard.secret_store, "exists", lambda s, a: (s, a) in self.secrets),
-            mock.patch.object(wizard.secret_store, "put",
-                              lambda s, a, v: self.secrets.__setitem__((s, a), secret_store.check_secret(v))),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        FakeToken.results = []
-        self.actions = FakeActions()
-
-    def stored(self):
-        return json.loads(self.path.read_text())["sources"]
-
-    def test_first_run_full_pass(self):
-        FakeToken.results = [RuntimeError("нет доступа"), "ок"]
-        term, out = text_ui(
-            "2", "",          # список: включить «Сервис», дальше
-            "a, b",           # каналы
-            "1",              # проверка упала → попробовать снова
-            "",               # каналы — Enter оставляет «a, b»
-            "н",              # токен уже сохранён — не заменять
-            "",               # модель: пропустить (по умолчанию)
-            "", "", "н",      # автозапуск — да, значок — нет, забрать сейчас — нет
-            secrets=["tok-123"])
-        self.assertEqual(wizard.run(term, actions=self.actions), 0)
-        self.assertEqual(self.stored(), {"fake_files": {"enabled": True},
-                                         "fake_token": {"channels": ["a", "b"], "enabled": True}})
-        self.assertEqual(self.secrets, {("brain-fake", "default"): "tok-123"})
-        self.assertEqual(self.actions.calls, ["autostart"])
-        text = out.getvalue()
-        self.assertIn("Возьми токен на example.com", text)
-        self.assertIn("✗ нет доступа", text)
-        self.assertIn("✓ ок", text)
-        self.assertIn("claude mcp add -s user brain --", text)
-        self.assertNotIn("tok-123", text)
-
-    def test_unchecked_and_skipped_sources_are_disabled(self):
-        self.path.write_text(json.dumps({"sources": {"fake_files": {"enabled": True}, "fake_token": {"enabled": True}}}))
-        FakeToken.results = [RuntimeError("нет доступа")]
-        term, _ = text_ui("1", "", "x", "2", "", "н", "", "н", secrets=["tok"])
-        wizard.run(term, actions=self.actions)
-        self.assertEqual(self.stored()["fake_files"], {"enabled": False})
-        self.assertEqual(self.stored()["fake_token"], {"enabled": False})
-
-    def test_force_enable_after_failed_check(self):
-        FakeToken.results = [RuntimeError("нет сети")]
-        term, _ = text_ui("x", "3", secrets=["tok"])
-        self.assertEqual(wizard.run(term, only="fake_token", actions=self.actions), 0)
-        self.assertEqual(self.stored()["fake_token"], {"channels": ["x"], "enabled": True})
-
-    def test_required_field_is_asked_again(self):
-        FakeToken.results = ["ок"]
-        term, out = text_ui("", "y", secrets=["tok"])
-        wizard.run(term, only="fake_token", actions=self.actions)
-        self.assertIn("Без этого источник не заработает", out.getvalue())
-        self.assertEqual(self.stored()["fake_token"]["channels"], ["y"])
-
-    def test_bad_secret_is_asked_again(self):
-        FakeToken.results = ["ок"]
-        term, out = text_ui("x", secrets=["пароль", "tok"])
-        wizard.run(term, only="fake_token", actions=self.actions)
-        self.assertIn("не подошло", out.getvalue())
-        self.assertEqual(self.secrets, {("brain-fake", "default"): "tok"})
-
-    def test_unknown_source(self):
-        term, out = text_ui()
-        self.assertEqual(wizard.run(term, only="nope", actions=self.actions), 1)
-        self.assertIn("fake_files", out.getvalue())
-
-    def test_split_list(self):
-        self.assertEqual(wizard.split_list(" a, b ,,c\nd "), ["a", "b", "c", "d"])
-
-
-if __name__ == "__main__":
-    unittest.main()

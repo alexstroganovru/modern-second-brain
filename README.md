@@ -363,9 +363,9 @@ bin/brain search "текст заметки" --source notion
 Подключён для всех проектов Claude Code и в Codex:
 
 ```bash
-claude mcp add -s user brain -- /Users/vladilen/brain/bin/brain mcp
+claude mcp add -s user brain -- ~/brain/bin/brain mcp
 claude mcp remove brain -s user   # отключить в Claude Code
-codex mcp add brain -- /Users/vladilen/brain/bin/brain mcp
+codex mcp add brain -- ~/brain/bin/brain mcp
 codex mcp remove brain            # отключить в Codex
 ```
 
@@ -403,11 +403,10 @@ codex mcp remove brain            # отключить в Codex
 в защищённые папки (Документы, Рабочий стол, Загрузки) — там агент падает с «Operation not permitted».
 
 ```bash
-cp launchd/com.vladilen.brain-sync.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.vladilen.brain-sync.plist   # включить
-launchctl bootout gui/$(id -u)/com.vladilen.brain-sync                                    # выключить
-rm ~/Library/LaunchAgents/com.vladilen.brain-sync.plist                                   # убрать совсем
-launchctl kickstart gui/$(id -u)/com.vladilen.brain-sync                                  # прогнать сейчас
+brain autostart on       # включить (задача local.brain.sync в ~/Library/LaunchAgents)
+brain autostart off      # выключить и убрать
+brain autostart status   # включена ли
+launchctl kickstart gui/$(id -u)/local.brain.sync   # прогнать сейчас
 ```
 
 ## Значок в строке меню

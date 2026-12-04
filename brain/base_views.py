@@ -12,19 +12,18 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import connectors, context, dashboard, health, projects, render, summarize, topic_views
+from . import autostart, connectors, context, dashboard, health, projects, render, summarize, topic_views
 from . import status as status_mod
 from .views import ATOM_TYPES
 
 PAGE, PAGE_MAX, MD_LIMIT = 40, 100, 200
 STATUSES = ("card", "wait", "err")
-SYNC_AGENT = "com.vladilen.brain-sync"   # задача расписания из launchd/; её же запускает значок меню
 WORD = re.compile(r"\w+", re.U)
 CARD = "r.summarized_hash IS NOT NULL AND r.summarized_hash = r.content_hash"
 
 
 class SyncError(Exception):
-    """Синхронизацию нельзя запустить: уже идёт или задача расписания не установлена."""
+    """Синхронизацию нельзя запустить: уже идёт или фоновая синхронизация выключена."""
 
 
 def _words(q: str) -> List[str]:
@@ -186,15 +185,15 @@ def sources(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None)
 
 
 def start_sync(cfg: dict, run: Callable = subprocess.run) -> str:
-    """Запуск синхронизации из панели — той же задачей расписания, что значок: launchd не даст запустить вторую."""
+    """Запуск синхронизации из панели — той же задачей autostart, что значок: launchd не даст запустить вторую."""
     st = status_mod.read(status_mod.status_path(cfg))
     if st.get("state") in ("sync", "summarize") and dashboard._alive(st.get("pid")):
         raise SyncError("Синхронизация уже идёт")
     try:
-        done = run(["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{SYNC_AGENT}"],
+        done = run(["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{autostart.LABEL}"],
                    capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         done = None
     if done is None or done.returncode != 0:
-        raise SyncError("Синхронизация по расписанию не установлена. Запусти в терминале: brain sync")
+        raise SyncError("Фоновая синхронизация выключена. Включи её в Настройках или запусти в терминале: brain sync")
     return "Синхронизация запущена"

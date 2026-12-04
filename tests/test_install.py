@@ -93,7 +93,7 @@ class LauncherTests(unittest.TestCase):
         result = subprocess.run([str(tmp / "bin" / "brain"), "--help"], capture_output=True, text=True, timeout=30,
                                 cwd=tmp)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("setup", result.stdout)
+        self.assertIn("autostart", result.stdout)
 
     def test_brain_ignores_other_copy_in_current_folder(self):
         """Запуск из папки с другой копией проекта не должен брать её код и её config.json."""
@@ -105,7 +105,7 @@ class LauncherTests(unittest.TestCase):
                                 cwd=tmp)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("ЧУЖАЯ КОПИЯ", result.stdout)
-        self.assertIn("setup", result.stdout)
+        self.assertIn("autostart", result.stdout)
 
 
 if __name__ == "__main__":
