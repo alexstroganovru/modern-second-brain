@@ -21,6 +21,7 @@ const ICONS: Record<string, ReactNode> = {
   home: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
   projects: <><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><path d="M3.5 9.5h17" /></>,
   base: <><ellipse cx="12" cy="6.5" rx="7.5" ry="3" /><path d="M4.5 6.5v11c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-11" /><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3" /></>,
+  setup: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
   graph: <><circle cx="6" cy="7" r="2.2" /><circle cx="18" cy="6" r="2.2" /><circle cx="12" cy="17.5" r="2.2" /><path d="m8 7.8 8-1.3M7.2 8.9l3.7 6.6M16.9 7.9l-3.8 7.7" /></>,
 };
 const icon = (name: string) => (
@@ -30,10 +31,12 @@ const icon = (name: string) => (
 const SECTIONS: { label: string; items: { value: string; title: string; hash: string }[] }[] = [
   { label: "Обзор", items: [{ value: "home", title: "Сегодня", hash: "#" }, { value: "projects", title: "Проекты", hash: "#projects" }] },
   { label: "Архив", items: [{ value: "base", title: "База", hash: "#base" }, { value: "graph", title: "Граф", hash: "#graph" }] },
+  { label: "Система", items: [{ value: "setup", title: "Настройки", hash: "#setup" }] },
 ];
 
-export function Shell({ sync, page, onSync, children }: {
-  sync: Sync | null; page: Route["page"]; onSync: () => void; children: ReactNode;
+// setupStep — пока идёт первая настройка: вместо разделов «Настройка · шаг N из 5» (0 — всё готово).
+export function Shell({ sync, page, onSync, setupStep, children }: {
+  sync: Sync | null; page: Route["page"]; onSync: () => void; setupStep: number | null; children: ReactNode;
 }) {
   // По умолчанию тёмная: стекло Glisse рассчитано на неё.
   const [theme, setTheme] = useState<string>(() => localStorage.getItem(THEME_KEY) ?? "dark");
@@ -63,12 +66,17 @@ export function Shell({ sync, page, onSync, children }: {
             <span className="sb-ver num">brain</span>
             <SidebarTrigger />
           </div>
-          <form onSubmit={search}>
-            <SearchField aria-label="Поиск по архиву" placeholder="Поиск" value={q} onValueChange={setQ} />
-          </form>
+          {setupStep === null && (
+            <form onSubmit={search}>
+              <SearchField aria-label="Поиск по архиву" placeholder="Поиск" value={q} onValueChange={setQ} />
+            </form>
+          )}
         </SidebarHeader>
         <SidebarContent>
-          {SECTIONS.map((section) => (
+          {setupStep !== null && (
+            <p className="sb-step" id="sbstep">Настройка · <b>{setupStep ? `шаг ${setupStep} из 5` : "всё готово"}</b></p>
+          )}
+          {setupStep === null && SECTIONS.map((section) => (
             <SidebarGroup key={section.label}>
               <SidebarGroupLabel>{section.label}</SidebarGroupLabel>
               <SidebarGroupContent>

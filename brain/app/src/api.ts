@@ -17,6 +17,7 @@ export type Sync = {
   progress: { done: number; total: number; current: string | null } | null;
   errors: { source: string; error: string }[];
   sources: string[];
+  setup_needed: boolean;
 };
 export type Home = {
   generated_at: string;
@@ -100,6 +101,31 @@ export type GraphData = {
   pairs: [number, number, number][];                       // id, id, сходство
 };
 
+// Экран «Настройка» (brain/setup_views.py). Секреты сервер не возвращает: только «сохранён» или нет.
+export type Check = { ok: boolean; text: string; command?: string };
+export type SetupField = {
+  key: string; label: string; kind: "text" | "list" | "secret"; help: string; required: boolean;
+  value?: string | string[]; saved?: boolean;
+};
+export type SetupSource = {
+  source: string; title: string; enabled: boolean; detect: string | null; need: string; help: string; fields: SetupField[];
+};
+export type SetupProvider = {
+  name: string; base_url: string; model: string; custom: boolean; requires_key: boolean; has_key: boolean;
+};
+export type SetupModel = {
+  provider: string; base_url: string; model: string; has_key: boolean; configured: boolean; providers: SetupProvider[];
+};
+export type SetupState = {
+  needed: boolean; done: boolean; model: SetupModel; sources: SetupSource[];
+  mcp: { command: string; claude_code: string; codex: string; claude_desktop: string };
+  autostart: { on: boolean; status: string };
+  knowledge: { enabled: boolean; owner: string };
+};
+export type SourcePayload = {
+  enabled: boolean; fields?: Record<string, string>; secrets?: Record<string, string>; force?: boolean;
+};
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -156,6 +182,16 @@ export const api = {
   sources: () => request<Sources>("/api/sources"),
   startSync: () => post<{ ok: boolean; message: string }>("/api/sync", {}),
   graph: () => request<GraphData>("/api/graph"),
+  setup: () => request<SetupState>("/api/setup"),
+  setupModel: (body: { base_url: string; model: string; api_key?: string }) =>
+    post<{ model: SetupModel; check: Check }>("/api/setup/model", body),
+  setupSource: (name: string, body: SourcePayload) =>
+    post<{ source: SetupSource; check: Check | null }>(`/api/setup/sources/${name}`, body),
+  setupAutostart: (on: boolean) => post<{ on: boolean; status: string; message: string }>("/api/setup/autostart", { on }),
+  setupKnowledge: (body: { enabled: boolean; owner: string }) =>
+    post<{ enabled: boolean; owner: string }>("/api/setup/knowledge", body),
+  setupFinish: (body: { sources: Record<string, boolean>; autostart: boolean }) =>
+    post<{ ok: boolean; message: string; autostart: string | null }>("/api/setup/finish", body),
 };
 
 function feedQuery(f: BaseFilters, extra: Record<string, number> = {}): string {

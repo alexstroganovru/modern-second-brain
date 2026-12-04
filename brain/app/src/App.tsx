@@ -8,6 +8,7 @@ import { HomePage } from "./pages/HomePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { TopicPage } from "./pages/TopicPage";
 import { BasePage } from "./pages/BasePage";
+import { SetupPage } from "./pages/SetupPage";
 import { go, pageOf, parseHash, toHash, type Route } from "./route";
 
 // Граф с Three.js — отдельный файл сборки: грузится при первом открытии раздела.
@@ -21,6 +22,7 @@ export function App() {
   const [sync, setSync] = useState<Sync | null>(null);
   const [how, setHow] = useState<HowState>({ open: false, step: null });
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [setupStep, setSetupStep] = useState(0);
   const closeToast = useCallback(() => setToast(null), []);
 
   useEffect(() => {
@@ -41,6 +43,14 @@ export function App() {
     return () => { alive = false; clearInterval(id); };
   }, []);
 
+  // Пока настройка не пройдена, любой адрес ведёт на «Настройку».
+  const needed = sync?.setup_needed ?? false;
+  useEffect(() => { if (needed && route.page !== "setup") go("#setup"); }, [needed, route.page]);
+  // «Готово»: сначала новое состояние (настройка больше не нужна), потом «База» с прогрессом синхронизации.
+  const setupDone = useCallback(() => {
+    api.status().then(setSync).catch(() => undefined).finally(() => go("#base"));
+  }, []);
+
   const page = pageOf(route);
   const openRecord = (id: number) => go(toHash(page, id));
   const closeRecord = () => {
@@ -52,12 +62,13 @@ export function App() {
 
   return (
     <>
-      <Shell sync={sync} page={route.page} onSync={toSources}>
+      <Shell sync={sync} page={route.page} onSync={toSources} setupStep={needed ? setupStep : null}>
       <main className={route.page === "graph" ? "gmain" : "wrap"}>
         {route.page === "home" && (
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
         {route.page === "projects" && <ProjectsPage />}
+        {route.page === "setup" && <SetupPage notify={setToast} onStep={setSetupStep} onDone={setupDone} />}
         {route.page === "base" && <BasePage filters={route.filters} notify={setToast} openRecord={openRecord} />}
         {route.page === "graph" && (
           <Suspense fallback={<p className="gmsg hint">Загружаю граф…</p>}>
