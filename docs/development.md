@@ -138,9 +138,9 @@ OpenAI-совместимый API, по умолчанию SimpleClaw. Ключ 
 Подключён для всех проектов Claude Code и в Codex:
 
 ```bash
-claude mcp add -s user brain -- ~/brain/brain mcp
+claude mcp add -s user brain -- ~/brain/bin/brain mcp
 claude mcp remove brain -s user   # отключить в Claude Code
-codex mcp add brain -- ~/brain/brain mcp
+codex mcp add brain -- ~/brain/bin/brain mcp
 codex mcp remove brain            # отключить в Codex
 ```
 
