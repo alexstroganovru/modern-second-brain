@@ -1608,6 +1608,17 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("mine/2", got)
         self.assertEqual(json.loads(second[-1].cursor), {"mine": {"max": 9}})
 
+    def test_detect_shows_saved_channels_offline(self):
+        self.assertEqual(self.fetch_detect(["@mychannel", "https://t.me/other"]), "каналы: @mychannel, @other")
+        self.assertEqual(self.fetch_detect(["", "  ", "mine"]), "каналы: @mine")
+        self.assertIsNone(self.fetch_detect([]))
+        self.assertIsNone(self.fetch_detect(["", " "]))
+        self.assertEqual(FakeTelegram.hits, [])
+
+    def fetch_detect(self, channels):
+        self.cfg["sources"]["telegram"]["channels"] = channels
+        return self.connector(self.cfg).detect()
+
     def test_bad_channels_and_sync(self):
         from brain.connectors.telegram import channel_name
         self.assertEqual([channel_name(x) for x in ("mine", "@mine", "https://t.me/mine", "t.me/s/mine?before=5")], ["mine"] * 4)

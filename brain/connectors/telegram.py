@@ -149,6 +149,10 @@ class TelegramConnector(ApiConnector):
     setup_help = ("Читается публичная страница t.me/s/<канал>: вход и ключи не нужны. "
                   "Закрытые каналы, «Избранное» и переписки так не читаются.")
 
+    def detect(self) -> Optional[str]:
+        specs = [str(c) for c in self.settings.get("channels") or [] if str(c).strip()]
+        return "каналы: " + ", ".join("@" + channel_name(s) for s in specs) if specs else None
+
     def check(self) -> str:
         specs = [c for c in self.settings.get("channels") or [] if str(c).strip()]
         if not specs:
