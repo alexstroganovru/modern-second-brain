@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional, Tuple
 
-from . import connectors, db, facts, projects
+from . import connectors, db, facts, llm_settings, projects
 from .timeutil import age_days, now_iso
 
 # Каркас один на все типы записей: карточка того же формата, поиск и MCP от типа не зависят.
@@ -169,8 +169,9 @@ def chat(llm: dict, system: str, user: str) -> str:
     if llm.get("json_mode"):
         payload["response_format"] = {"type": "json_object"}
     headers = {"Content-Type": "application/json"}
-    if llm.get("api_key"):
-        headers["Authorization"] = f"Bearer {llm['api_key']}"
+    secret = llm_settings.api_key(llm)  # config.json или связка ключей
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=float(llm.get("timeout", 180))) as resp:

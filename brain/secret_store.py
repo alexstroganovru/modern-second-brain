@@ -1,10 +1,12 @@
 """Секреты источников: пароли приложений, токены и ключи API.
 
 В config.json их не храним. На macOS — связка ключей через /usr/bin/security: коннекторы читают секрет
-на каждый прогон, мастер настройки записывает. Бэкенд для другой ОС — те же функции.
+на каждый прогон, экран «Настройка» записывает. Бэкенд для другой ОС — те же функции.
+BRAIN_SECURITY подменяет программу связки ключей в тестах и в сквозном сценарии панели.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import List, Optional
 
@@ -17,6 +19,10 @@ def add_command(service: str, account: str) -> str:
     return f"security add-generic-password -s {service} -a {account} -w"
 
 
+def _security() -> str:
+    return os.environ.get("BRAIN_SECURITY") or SECURITY
+
+
 def _run(cmd: List[str], stdin: Optional[str] = None) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=TIMEOUT)
@@ -25,7 +31,7 @@ def _run(cmd: List[str], stdin: Optional[str] = None) -> subprocess.CompletedPro
 
 
 def get(service: str, account: str, command: Optional[List[str]] = None) -> str:
-    out = _run(command or [SECURITY, "find-generic-password", "-s", service, "-a", account, "-w"])
+    out = _run(command or [_security(), "find-generic-password", "-s", service, "-a", account, "-w"])
     secret = out.stdout.rstrip("\n")
     if out.returncode != 0 or not secret:
         raise RuntimeError(f"нет пароля в связке ключей — выполни `{add_command(service, account)}`")
@@ -34,7 +40,7 @@ def get(service: str, account: str, command: Optional[List[str]] = None) -> str:
 
 def exists(service: str, account: str, command: Optional[List[str]] = None) -> bool:
     """Есть ли запись; сам секрет при этом не читается."""
-    return _run(command or [SECURITY, "find-generic-password", "-s", service, "-a", account]).returncode == 0
+    return _run(command or [_security(), "find-generic-password", "-s", service, "-a", account]).returncode == 0
 
 
 def check_secret(secret: str) -> str:
@@ -55,7 +61,7 @@ def put(service: str, account: str, secret: str, command: Optional[List[str]] = 
     """Записать или заменить. Секрет идёт через stdin `security -i`, а не аргументом: его не видно в ps."""
     secret = check_secret(secret)
     line = f"add-generic-password -U -s {_quote(service)} -a {_quote(account)} -w {_quote(secret)}\n"
-    out = _run(command or [SECURITY, "-i"], stdin=line)
+    out = _run(command or [_security(), "-i"], stdin=line)
     problem = out.stderr.strip()
     if out.returncode != 0 or problem:
         raise RuntimeError(f"связка ключей не приняла запись ({problem or out.returncode})")
