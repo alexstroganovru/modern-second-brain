@@ -16,6 +16,8 @@ from typing import Callable, Optional, Tuple
 from . import connectors, db, facts, llm_settings, projects
 from .timeutil import age_days, now_iso
 
+SUMMARIES_PAUSED = "Пересказы выключены"
+
 # Каркас один на все типы записей: карточка того же формата, поиск и MCP от типа не зависят.
 FRAME = """Ты ведёшь «второй мозг» — поисковую базу прошлой работы человека: разговоров с ИИ,
 обсуждений, истории изменений в проектах и документов. {what} Составь по нему карточку для поиска.
@@ -159,6 +161,10 @@ def build_input(row: sqlite3.Row, max_chars: int, topics_text: str = "", project
     return text + f"{label}:\n{body}"
 
 
+class SummariesPaused(Exception):
+    pass
+
+
 def chat(llm: dict, system: str, user: str) -> str:
     url = llm["base_url"].rstrip("/") + "/chat/completions"
     payload = {
@@ -173,6 +179,8 @@ def chat(llm: dict, system: str, user: str) -> str:
     if secret:
         headers["Authorization"] = f"Bearer {secret}"
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+    if llm_settings.enabled() is False:
+        raise SummariesPaused
     try:
         with urllib.request.urlopen(req, timeout=float(llm.get("timeout", 180))) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -258,6 +266,8 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
                       on_progress: Optional[Callable[[int, int, Optional[str]], None]] = None,
                       ) -> Optional[Tuple[int, int]]:
     llm = cfg["llm"]
+    if llm_settings.enabled() is False:
+        raise SummariesPaused
     if not configured(llm):
         log("пересказ пропущен: в config.json не задана модель (llm.base_url и llm.model)")
         return None
@@ -285,8 +295,6 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
     ).fetchall()
     done = failed = 0
     for row in rows:
-        if on_progress:
-            on_progress(done + failed, len(rows), row["ai_title"] or row["title"])
         # Список тем — перед каждой записью: темы прошлой записи уже в нём.
         topics_text = facts.topics_prompt(conn, owner) if extract else ""
         # Для фактов — имя проекта по общему правилу: служебные папки чатов проектом не считаются.
@@ -294,11 +302,18 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
         if extract:
             key, name = projects.project_key(row["project"])
             project = name if key else "—"
+        if on_progress:
+            on_progress(done + failed, len(rows), row["ai_title"] or row["title"])
         try:
             answer = chat(llm, system_prompt(row["kind"], extract),
                           build_input(row, int(llm.get("max_input_chars", 60000)), topics_text, project))
             card = extract_json(answer)
             fields = card_fields(card)
+        except SummariesPaused:
+            if not (done or failed):
+                raise
+            log(SUMMARIES_PAUSED)
+            break
         except Exception as exc:
             failed += 1
             conn.execute("UPDATE records SET summary_error = ? WHERE id = ?", (str(exc)[:500], row["id"]))
@@ -321,5 +336,7 @@ def summarize_pending(conn: sqlite3.Connection, cfg: dict, limit: Optional[int] 
         conn.commit()
         done += 1
         log(f"  #{row['id']} {fields['ai_title'] or row['title']}")
+    if not rows and llm_settings.enabled() is False:
+        raise SummariesPaused
     log(f"пересказано {done}, ошибок {failed}, в очереди осталось {pending_count(conn)}")
     return done, failed

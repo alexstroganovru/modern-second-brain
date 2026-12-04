@@ -1,7 +1,7 @@
 // Сквозная проверка панели на тестовой базе: вход, показатели, поиск с фильтром, карточка записи, «Готово» и «Вернуть»,
 // «Проекты», «База», «Граф» и первый запуск с экраном «Настройка».
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -186,13 +186,59 @@ try {
   await sp.goto(new URL(firstRun.url).origin + "/#base");
   await sp.waitForURL(/#setup$/);
 
+  const summaries = sp.getByRole("switch", { name: "Пересказывать записи" });
+  const summaryColors = () => summaries.locator(".lg-switch-track").first().evaluate((track) =>
+    [getComputedStyle(track).backgroundColor, getComputedStyle(track.firstElementChild).backgroundColor]);
+  await sp.getByRole("switch", { name: "Пересказывать записи", checked: true }).waitFor();
+  const [onTrack, onFill] = await summaryColors();
+  await summaries.click({ timeout: 4000 });
+  await sp.getByRole("switch", { name: "Пересказывать записи", checked: false }).waitFor();
+  assert.match(await sp.locator("#s-model .su-privacy").innerText(), /При включённых пересказах/);
+  const [offTrack, offFill] = await summaryColors();
+  assert.equal(offFill, "rgba(0, 0, 0, 0)", "при выключении зелёная заливка сразу исчезает");
+  assert.equal(onTrack, onFill, "при включении весь трек окрашен цветом включённого переключателя");
+  assert.notEqual(onTrack, offTrack);
+  const summariesPath = "**/api/setup";
+  await sp.route(summariesPath, (route) => route.fulfill({ status: 500, json: { error: "Настройки временно недоступны" } }));
+  await sp.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const summariesError = sp.locator("#s-model .su-res.bad", { hasText: "Настройки временно недоступны" });
+  await summariesError.waitFor();
+  await sp.unroute(summariesPath);
+  const externalToggle = spawnSync(join(root, "bin/brain"), ["model", "summaries"], {
+    env: { ...process.env, BRAIN_CONFIG: join(firstRun.dir, "config.json") },
+    input: '{"enabled": true}', encoding: "utf8",
+  });
+  assert.equal(externalToggle.status, 0, externalToggle.stderr);
+  await sp.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await sp.getByRole("switch", { name: "Пересказывать записи", checked: true }).waitFor();
+  await summariesError.waitFor({ state: "hidden", timeout: 3000 });
+  assert.deepEqual(await summaryColors(), [onTrack, onFill]);
+
   await sp.locator("#mkey").fill("sk-wrong");
   await sp.locator("#mcheck").click();
   await sp.locator("#s-model .su-res.bad", { hasText: "HTTP 401" }).waitFor();
   await sp.locator("#s-model .su-saved button", { hasText: "Заменить" }).click();
   await sp.locator("#mkey").fill("sk-test");
+  let modelSaved, releaseCheck;
+  const modelResponseReady = new Promise((resolve) => { modelSaved = resolve; });
+  const finishCheck = new Promise((resolve) => { releaseCheck = resolve; });
+  await sp.route("**/api/setup/model", async (route) => {
+    const response = await route.fetch();
+    modelSaved();
+    await finishCheck;
+    await route.fulfill({ response });
+  }, { times: 1 });
   await sp.locator("#mcheck").click();
+  try {
+    await modelResponseReady;
+    await summaries.click({ timeout: 4000 });
+    await sp.getByRole("switch", { name: "Пересказывать записи", checked: false }).waitFor();
+  } finally {
+    releaseCheck();
+  }
   await sp.locator("#s-model .su-res.ok", { hasText: "ключ работает" }).waitFor();
+  assert.equal(await summaries.getAttribute("aria-checked"), "false", "запоздалый ответ проверки не меняет паузу");
+  await summaries.click();
   await sp.locator("#s-model .pill.ok", { hasText: "готово" }).waitFor();
 
   await sp.locator('[data-src="claude_code"] .d.found', { hasText: "1 разговор" }).waitFor();
@@ -207,18 +253,23 @@ try {
   assert.doesNotMatch(saved, /sk-test|sk-wrong/, "ключ не попал в config.json");
 
   await sp.setViewportSize({ width: 375, height: 812 });
-  assert.equal(await sp.evaluate(() => document.documentElement.scrollWidth), 375);
+  await sp.waitForFunction(() => document.documentElement.scrollWidth === 375, undefined, { timeout: 3000 });
   await sp.setViewportSize({ width: 1280, height: 900 });
 
+  await summaries.click();
+  await sp.getByRole("switch", { name: "Пересказывать записи", checked: false }).waitFor();
   await sp.locator("#finish").click();
   await sp.waitForURL(/#base$/);
   await sp.locator(".toast", { hasText: "Синхронизация запущена" }).waitFor();
+  await sp.locator("#sources", { hasText: "Пересказы выключены" }).waitFor();
   const done = JSON.parse(await readFile(join(firstRun.dir, "config.json"), "utf8"));
   assert.deepEqual(done.setup, { done: true });
+  assert.equal(done.llm.enabled, false);
   assert.equal(done.sources.telegram.enabled, true);
   assert.equal(done.sources.codex.enabled, false);
   await sp.locator(".lg-sidebar-menu-button", { hasText: "Настройки" }).click();
   await sp.locator("h1", { hasText: /^Настройки$/ }).waitFor();
+  await sp.getByRole("switch", { name: "Пересказывать записи", checked: false }).waitFor();
   assert.equal(await sp.locator('[data-src="telegram"] [role=switch]').getAttribute("aria-checked"), "true");
   assert.equal(await sp.locator(".su-finish").count(), 0, "в «Настройках» плашки «Готово» нет");
 

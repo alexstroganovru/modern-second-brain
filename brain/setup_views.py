@@ -45,7 +45,9 @@ def needed(raw: Optional[dict] = None) -> bool:
 def _begin() -> None:
     """Первое сохранение любого шага создаёт config.json с setup.done = false: экран держится до «Готово»."""
     if not config.config_path().exists():
-        config.write_raw({"setup": {"done": False}})
+        with config.edit_raw() as raw:
+            if not config.config_path().exists():
+                raw["setup"] = {"done": False}
 
 
 def _cls(name: str):
@@ -125,6 +127,7 @@ def model_state() -> dict:
         "provider": entry["name"], "base_url": url,
         "model": entry["model"] or (DEFAULT_MODEL if url == SIMPLECLAW else ""),
         "has_key": entry["has_api_key"], "configured": bool(info["current"]["model"]),
+        "enabled": info["enabled"],
         "providers": [{"name": p["name"], "base_url": p["base_url"], "model": p["model"], "custom": p["custom"],
                        "requires_key": p["requires_key"], "has_key": p["has_api_key"]} for p in info["providers"]],
     }
@@ -265,9 +268,8 @@ def save_knowledge(payload: dict) -> dict:
     if not isinstance(owner, str) or len(owner) > 100:
         raise ValueError("owner — строка до 100 знаков.")
     _begin()
-    raw = config.read_raw()
-    raw.setdefault("knowledge", {}).update(enabled=bool(payload.get("enabled")), owner=owner.strip())
-    config.write_raw(raw)
+    with config.edit_raw() as raw:
+        raw.setdefault("knowledge", {}).update(enabled=bool(payload.get("enabled")), owner=owner.strip())
     return {"enabled": raw["knowledge"]["enabled"], "owner": raw["knowledge"]["owner"]}
 
 
@@ -295,9 +297,8 @@ def finish(payload: dict, start_sync: Optional[Callable] = None, spawn: Optional
             autostart.disable()
     except RuntimeError as exc:
         problem = str(exc)  # остальное работает: синхронизацию запустим отдельным процессом
-    raw = config.read_raw()
-    raw["setup"] = {"done": True}
-    config.write_raw(raw)
+    with config.edit_raw() as raw:
+        raw["setup"] = {"done": True}
     cfg = config.load()
     try:
         message = (start_sync or base_views.start_sync)(cfg)

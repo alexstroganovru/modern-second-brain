@@ -368,6 +368,40 @@ class ConsolidateTests(unittest.TestCase):
     def last_candidate(self):
         return self.conn.execute("SELECT * FROM fact_candidates ORDER BY id DESC").fetchone()
 
+    def test_run_uses_current_summaries_setting(self):
+        self.queue("Цена клуба 5000", "2026-11-01T00:00:00Z")
+        self.cfg["llm"]["enabled"] = False
+        path = str(Path(self.cfg["db_path"]).with_name("config.json"))
+        with mock.patch.dict(os.environ, {"BRAIN_CONFIG": path}):
+            config.write_raw({"llm": {"enabled": True}})
+            result, _ = self.run_with(ops({"candidate": 1, "op": "add"}))
+        self.assertEqual(result, (1, 0))
+        self.assertEqual(self.last_candidate()["status"], "applied")
+
+    def test_pausing_consolidation_finishes_current_request(self):
+        self.queue("Цена клуба 5000", "2026-11-01T00:00:00Z")
+        self.queue("Проверить сайт", "2026-11-02T00:00:00Z", type_="task")
+        self.cfg["knowledge"]["batch_size"] = 1
+        path = str(Path(self.cfg["db_path"]).with_name("config.json"))
+        requests = []
+
+        def respond(request, **kwargs):
+            requests.append(request)
+            config.write_raw({"llm": {"enabled": False}})
+            answer = {"choices": [{"message": {"content": ops({"candidate": 1, "op": "add"})}}]}
+            return io.BytesIO(json.dumps(answer).encode())
+
+        with mock.patch.dict(os.environ, {"BRAIN_CONFIG": path}), \
+                mock.patch.object(summarize.urllib.request, "urlopen", side_effect=respond):
+            consolidate.run(self.conn, self.cfg, log=lambda *_: None)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(self.last_candidate()["status"], "pending")
+            self.assertEqual(self.conn.execute("SELECT text FROM facts").fetchone()[0], "Цена клуба 5000")
+            config.write_raw({"llm": {"enabled": True}})
+            consolidate.run(self.conn, self.cfg, log=lambda *_: None)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(self.last_candidate()["status"], "applied")
+
     def test_add_creates_active_fact_with_source(self):
         rid = self.queue("Цена клуба 5000", "2026-11-01T00:00:00Z")
         result, chat = self.run_with(ops({"candidate": 1, "op": "add"}))
@@ -738,11 +772,26 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("отправлено на пересказ с извлечением фактов: 1", out)
 
+    def test_knowledge_consolidate_respects_pause(self):
+        cfg, conn = fresh_db()
+        when = "2026-11-26T00:00:00Z"
+        rid = record(conn, "r1", when)
+        facts.queue_candidates(conn, rid, when, [dict(text="Цена клуба 5000", type="state", topic="Клуб",
+                                                       topic_kind="project", said_by="me", due=None)])
+        conn.commit()
+        cfg["llm"]["enabled"] = False
+        with mock.patch.object(summarize.urllib.request, "urlopen") as send:
+            code, _ = self.run_cli(cfg, "knowledge", "consolidate", raw=cfg)
+        send.assert_not_called()
+        self.assertEqual(code, 0)
+        self.assertEqual(consolidate.pending_count(conn), 1)
+        self.assertIsNone(conn.execute("SELECT error FROM fact_candidates").fetchone()[0])
+
     def test_sync_consolidates_only_when_enabled(self):
         cfg, _ = fresh_db()
-        for raw, calls in (({}, 0), ({"knowledge": {"enabled": True}}, 1)):
+        for raw, calls in (({}, 0), ({"knowledge": {"enabled": True}}, 1),
+                           ({"knowledge": {"enabled": True}, "llm": {"enabled": False}}, 0)):
             with mock.patch.object(sync_mod, "sync", return_value={}), \
-                    mock.patch.object(summarize, "summarize_pending", return_value=(0, 0)), \
                     mock.patch.object(consolidate, "run", return_value=(0, 0)) as run:
                 self.run_cli(cfg, "sync", raw=raw)
             self.assertEqual(run.call_count, calls, raw)

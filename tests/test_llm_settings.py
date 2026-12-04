@@ -1,5 +1,6 @@
 """Переключение модели без потери настроек и передачи чужого ключа провайдеру."""
 import copy
+from concurrent.futures import ThreadPoolExecutor, wait
 import http.server
 import json
 import os
@@ -59,6 +60,53 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(result["current"]["model"], "new-model")
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(list(self.path.parent.glob(".config.json.*.tmp")), [])
+
+    def test_summaries_switch_changes_only_the_flag_without_a_provider_request(self):
+        self.assertTrue(llm_settings.enabled())
+        self.assertTrue(llm_settings.describe()["enabled"])
+        args = [sys.executable, "-m", "brain.cli", "model", "summaries"]
+        result = subprocess.run(args, input='{"enabled": false}', text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"enabled": False})
+        expected = copy.deepcopy(self.raw)
+        expected["llm"]["enabled"] = False
+        self.assertEqual(config.read_raw(), expected)
+        self.assertFalse(llm_settings.enabled())
+        self.assertTrue(llm_settings.enabled(self.raw["llm"]))
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_summaries_switch_preserves_a_concurrent_model_save(self):
+        writing = threading.Event()
+        release = threading.Event()
+        switching = threading.Event()
+        original_write = config.write_raw
+
+        def delayed_write(data):
+            if data["llm"]["model"] == "new-model" and "enabled" not in data["llm"]:
+                writing.set()
+                if not release.wait(5):
+                    raise TimeoutError("Model write was not released")
+            original_write(data)
+
+        def pause():
+            switching.set()
+            return llm_settings.save_summaries({"enabled": False})
+
+        with patch.object(config, "write_raw", side_effect=delayed_write), ThreadPoolExecutor(2) as pool:
+            saving = pool.submit(llm_settings.save, {"base_url": self.raw["llm"]["base_url"], "model": "new-model"})
+            try:
+                self.assertTrue(writing.wait(5))
+                pausing = pool.submit(pause)
+                self.assertTrue(switching.wait(5))
+                wait([pausing], timeout=0.2)
+            finally:
+                release.set()
+            saving.result(timeout=5)
+            pausing.result(timeout=5)
+        stored = config.read_raw()["llm"]
+        self.assertEqual(stored["model"], "new-model")
+        self.assertFalse(stored["enabled"])
+        self.assertEqual(stored["api_key"], "first-secret")
 
     def test_switching_restores_profiles_and_does_not_reuse_env_key(self):
         with patch.dict(os.environ, {"BRAIN_LLM_API_KEY": "env-secret"}):

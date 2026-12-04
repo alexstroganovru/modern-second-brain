@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import base64
 import copy
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import http.server
+import io
 import json
 import os
 import socket
@@ -18,6 +20,7 @@ import unittest
 import urllib.parse
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -26,7 +29,7 @@ NOW = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
 import pathlib as _pathlib, sys as _sys  # noqa: E401
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))  # и для `-m unittest tests.test_X`
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
-from brain import config, db, status, summarize  # noqa: E402
+from brain import cli, config, db, status, summarize  # noqa: E402
 from brain import connectors  # noqa: E402
 from brain import search as search_mod  # noqa: E402
 from brain import sync as sync_mod  # noqa: E402
@@ -990,6 +993,143 @@ class FakeLLM(http.server.BaseHTTPRequestHandler):
 
 
 class SummarizeTests(unittest.TestCase):
+    def test_paused_sync_preserves_last_summarize(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"BRAIN_CONFIG": str(Path(temp) / "config.json")}):
+            cfg = make_cfg(Path(temp))
+            cfg["llm"]["enabled"] = False
+            config.write_raw(cfg)
+            previous = {"done": 5, "failed": 1}
+            path = status.status_path(cfg)
+            for flags in (["--no-summarize"], []):
+                with self.subTest(flags=flags):
+                    path.write_text(json.dumps({"last_summarize": previous}))
+                    subprocess.run([sys.executable, "-m", "brain.cli", "sync", "--source", "codex", *flags],
+                                   text=True, capture_output=True, check=True)
+                    self.assertEqual(status.read(path)["last_summarize"], previous)
+
+    def test_sync_preserves_last_summarize_when_paused_with_empty_queue(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"BRAIN_CONFIG": str(Path(temp) / "config.json")}):
+            cfg = make_cfg(Path(temp))
+            cfg["llm"].update(base_url="http://127.0.0.1:1/v1", model="m")
+            config.write_raw(cfg)
+            previous = {"done": 5, "failed": 1}
+            path = status.status_path(cfg)
+            path.write_text(json.dumps({"last_summarize": previous}))
+
+            def pause_while_preparing_queue(conn, cfg):
+                count = skip_disabled(conn, cfg)
+                paused = copy.deepcopy(cfg)
+                paused["llm"]["enabled"] = False
+                config.write_raw(paused)
+                return count
+
+            skip_disabled = summarize.skip_disabled
+            with mock.patch.object(summarize, "skip_disabled", side_effect=pause_while_preparing_queue), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["sync", "--source", "codex"]), 0)
+            self.assertEqual(status.read(path)["last_summarize"], previous)
+
+    def test_sync_uses_summaries_setting_after_collecting_records(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"BRAIN_CONFIG": str(Path(temp) / "config.json")}):
+            cfg = make_cfg(Path(temp))
+            cfg["llm"].update(base_url="http://127.0.0.1:1/v1", model="m", enabled=False)
+            config.write_raw(cfg)
+            conn = db.connect(cfg["db_path"])
+            self.addCleanup(conn.close)
+            db.upsert(conn, Record("codex", "1", "первая", "время обеда", "2026-10-20T00:00:00Z"))
+            conn.commit()
+
+            def enable_while_collecting(*args, **kwargs):
+                config.write_raw(dict(cfg, llm=dict(cfg["llm"], enabled=True)))
+                return {}
+
+            answer = {"choices": [{"message": {"content": json.dumps({"title": "Время обеда"})}}]}
+            with mock.patch.object(sync_mod, "sync", side_effect=enable_while_collecting), \
+                    mock.patch.object(summarize.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(answer).encode())), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["sync", "--source", "codex"]), 0)
+            self.assertEqual(conn.execute("SELECT ai_title FROM records").fetchone()[0], "Время обеда")
+            self.assertEqual(status.read(status.status_path(cfg))["last_summarize"], {"done": 1, "failed": 0})
+
+    def test_pause_during_request_preparation_prevents_sending(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"BRAIN_CONFIG": str(Path(temp) / "config.json")}):
+            cfg = make_cfg(Path(temp))
+            cfg["llm"].update(base_url="http://127.0.0.1:1/v1", model="m")
+            conn = db.connect(cfg["db_path"])
+            self.addCleanup(conn.close)
+            db.upsert(conn, Record("codex", "1", "первая", "время обеда", "2026-10-20T00:00:00Z"))
+            conn.commit()
+            config.write_raw(cfg)
+            previous = {"done": 5, "failed": 1}
+            path = status.status_path(cfg)
+            path.write_text(json.dumps({"last_summarize": previous}))
+
+            def pause_while_resolving_key(_):
+                paused = copy.deepcopy(cfg)
+                paused["llm"]["enabled"] = False
+                config.write_raw(paused)
+                return ""
+
+            output = io.StringIO()
+            with mock.patch.object(summarize.llm_settings, "api_key", side_effect=pause_while_resolving_key), \
+                    mock.patch.object(summarize.urllib.request, "urlopen") as send, \
+                    redirect_stdout(output):
+                self.assertEqual(cli.main(["sync", "--source", "codex"]), 0)
+            send.assert_not_called()
+            self.assertIn("Пересказы выключены", output.getvalue().splitlines())
+            self.assertEqual(status.read(path)["last_summarize"], previous)
+            self.assertEqual(summarize.pending_count(conn), 1)
+            self.assertIsNone(conn.execute("SELECT summary_error FROM records").fetchone()[0])
+
+    def test_pausing_during_request_stores_current_card_and_defers_the_queue(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"BRAIN_CONFIG": str(Path(temp) / "config.json")}):
+            cfg = make_cfg(Path(temp))
+            cfg["llm"]["model"] = "m"
+            requested = []
+
+            class PausingLLM(FakeLLM):
+                def do_POST(self):
+                    requested.append(self.path)
+                    if len(requested) == 1:
+                        paused = copy.deepcopy(cfg)
+                        paused["llm"]["enabled"] = False
+                        config.write_raw(paused)
+                    super().do_POST()
+
+            with http.server.HTTPServer(("127.0.0.1", 0), PausingLLM) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    cfg["llm"].update(base_url=f"http://127.0.0.1:{server.server_port}/v1")
+                    conn = db.connect(cfg["db_path"])
+                    self.addCleanup(conn.close)
+                    db.upsert(conn, Record("codex", "1", "первая", "время обеда", "2026-10-20T00:00:00Z"))
+                    db.upsert(conn, Record("codex", "2", "вторая", "расписание встреч", "2026-10-21T00:00:00Z"))
+                    conn.commit()
+                    self.assertEqual(summarize.summarize_pending(conn, cfg, log=lambda *_: None), (1, 0))
+                    self.assertEqual(len(requested), 1)
+                    self.assertEqual(summarize.pending_count(conn), 1)
+                    self.assertEqual(conn.execute("SELECT summary FROM records WHERE external_id = '2'").fetchone()[0],
+                                     "Выбрали SQLite FTS5 вместо векторов.")
+                    self.assertTrue(search_mod.search(conn, "время обеда"))
+                    paused = subprocess.run([sys.executable, "-m", "brain.cli", "summarize"], text=True,
+                                            capture_output=True, check=True)
+                    self.assertEqual(paused.stdout.strip(), "Пересказы выключены")
+                    path = write_jsonl(Path(temp) / "codex" / "rollout-new.jsonl", codex_session("new"))
+                    old = time.time() - 3600
+                    os.utime(path, (old, old))
+                    synced = subprocess.run([sys.executable, "-m", "brain.cli", "sync", "--source", "codex"],
+                                            text=True, capture_output=True, check=True)
+                    self.assertIn("Пересказы выключены", synced.stdout)
+                    self.assertEqual(len(requested), 1)
+                    self.assertEqual(summarize.pending_count(conn), 2)
+                    self.assertTrue(search_mod.search(conn, "Собери превью"))
+                    config.write_raw(cfg)
+                    self.assertEqual(summarize.summarize_pending(conn, cfg, log=lambda *_: None), (2, 0))
+                    self.assertEqual(len(requested), 3)
+                    self.assertEqual(summarize.pending_count(conn), 0)
+                finally:
+                    server.shutdown()
+
     def test_card_is_stored_and_searchable(self):
         server = http.server.HTTPServer(("127.0.0.1", 0), FakeLLM)
         threading.Thread(target=server.serve_forever, daemon=True).start()

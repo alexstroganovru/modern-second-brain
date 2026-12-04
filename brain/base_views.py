@@ -12,7 +12,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import autostart, connectors, context, dashboard, health, projects, render, summarize, topic_views
+from . import autostart, connectors, context, dashboard, health, llm_settings, projects, render, summarize, topic_views
 from . import status as status_mod
 from .views import ATOM_TYPES
 
@@ -181,7 +181,8 @@ def sources(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None)
             "ran": bool(s), "last_success": s.get("last_success_at"), "error": s.get("last_error"),
             "silent_days": sil.get("silent_days"), "usual_days": sil.get("usual_days"), "quiet": bool(sil.get("quiet")),
         })
-    return {"items": items, "pending": summarize.pending_count(conn), "batch_limit": int(cfg["llm"].get("batch_limit", 40))}
+    return {"items": items, "pending": summarize.pending_count(conn), "batch_limit": int(cfg["llm"].get("batch_limit", 40)),
+            "llm_enabled": llm_settings.enabled()}
 
 
 def sync_running(cfg: dict) -> bool:

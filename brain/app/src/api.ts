@@ -87,7 +87,7 @@ export type SourceRow = {
   waiting: number; skipped: number | null; ran: boolean; last_success: string | null; error: string | null;
   silent_days: number | null; usual_days: number | null; quiet: boolean;
 };
-export type Sources = { items: SourceRow[]; pending: number; batch_limit: number };
+export type Sources = { items: SourceRow[]; pending: number; batch_limit: number; llm_enabled: boolean };
 
 // Раздел «Граф» (brain/graph_views.py): записи и центры компактными массивами.
 export type GraphHub = {
@@ -115,6 +115,7 @@ export type SetupProvider = {
 };
 export type SetupModel = {
   provider: string; base_url: string; model: string; has_key: boolean; configured: boolean; providers: SetupProvider[];
+  enabled: boolean;
 };
 export type SetupState = {
   needed: boolean; done: boolean; model: SetupModel; sources: SetupSource[];
@@ -183,6 +184,7 @@ export const api = {
   startSync: () => post<{ ok: boolean; message: string }>("/api/sync", {}),
   graph: () => request<GraphData>("/api/graph"),
   setup: () => request<SetupState>("/api/setup"),
+  saveSummaries: (enabled: boolean) => post<{ enabled: boolean }>("/api/setup/summaries", { enabled }),
   setupModel: (body: { base_url: string; model: string; api_key?: string }) =>
     post<{ model: SetupModel; check: Check }>("/api/setup/model", body),
   setupSource: (name: string, body: SourcePayload) =>

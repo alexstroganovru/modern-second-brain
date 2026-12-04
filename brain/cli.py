@@ -6,7 +6,7 @@ import json
 import sys
 from typing import List, Optional
 
-from . import config, connectors, consolidate, context, db, facts, health, pages, projects, render, status, summarize
+from . import config, connectors, consolidate, context, db, facts, health, llm_settings, pages, projects, render, status, summarize
 from . import search as search_mod
 from . import sync as sync_mod
 from .timeutil import age_days, now_iso
@@ -26,6 +26,8 @@ def cmd_sync(args, cfg) -> int:
             rep.update(last_summarize=dict(zip(("done", "failed"), result)) if result else None)
             if cfg["knowledge"]["enabled"]:
                 consolidate.run(conn, cfg)
+    except summarize.SummariesPaused:
+        print(summarize.SUMMARIES_PAUSED)
     except Exception as exc:
         rep.finish(error=str(exc))
         raise
@@ -34,10 +36,17 @@ def cmd_sync(args, cfg) -> int:
 
 
 def cmd_summarize(args, cfg) -> int:
+    if llm_settings.enabled(cfg["llm"]) is False:
+        print(summarize.SUMMARIES_PAUSED)
+        return 0
     conn = db.connect(cfg["db_path"])
     rep = status.Reporter(cfg, conn)
     try:
         result = summarize.summarize_pending(conn, cfg, limit=args.limit, on_progress=rep.progress)
+    except summarize.SummariesPaused:
+        print(summarize.SUMMARIES_PAUSED)
+        rep.finish()
+        return 0
     except Exception as exc:
         rep.finish(error=str(exc))
         raise
@@ -188,6 +197,8 @@ def cmd_status(args, cfg) -> int:
               f"обычная пауза до {q['usual_days']} дн. — проверь источник")
     llm = cfg["llm"]
     state = f"{llm['model']} через {llm['base_url']}" if summarize.configured(llm) else "модель не настроена"
+    if llm_settings.enabled(llm) is False:
+        state = summarize.SUMMARIES_PAUSED
     print(f"пересказ: {state}; в очереди {summarize.pending_count(conn)}")
     return 0
 
@@ -214,7 +225,6 @@ def cmd_mcp(args, cfg) -> int:
 
 
 def cmd_model(args, cfg) -> int:
-    from . import llm_settings
     try:
         if args.action == "show":
             result = llm_settings.describe()
@@ -222,7 +232,8 @@ def cmd_model(args, cfg) -> int:
             payload = json.loads(sys.stdin.read(65537))
             if not isinstance(payload, dict):
                 raise ValueError("Ожидается JSON-объект настроек.")
-            result = llm_settings.models(payload) if args.action == "models" else llm_settings.save(payload)
+            action = {"models": llm_settings.models, "save": llm_settings.save, "summaries": llm_settings.save_summaries}
+            result = action[args.action](payload)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (ValueError, OSError, RuntimeError) as exc:
@@ -365,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_mcp)
 
     s = sub.add_parser("model", help="модель пересказа: настройки и список моделей (JSON)")
-    s.add_argument("action", choices=("show", "models", "save"))
+    s.add_argument("action", choices=("show", "models", "save", "summaries"))
     s.set_defaults(func=cmd_model)
 
     s = sub.add_parser("autostart", help="фоновая синхронизация каждые 15 минут: on, off, status")

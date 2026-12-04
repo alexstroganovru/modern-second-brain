@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,6 +25,7 @@ DEFAULTS = {
     # Что проектом не считать: шаблоны путей или имён, например ["~/bench-runs/*", "tmp-*"].
     "project_ignore": [],
     "llm": {
+        "enabled": True,
         # Любой OpenAI-совместимый API: OpenRouter, DeepSeek, Gemini, Ollama и т.д.
         "base_url": "",
         "api_key": "",
@@ -185,13 +188,28 @@ def write_raw(raw: dict) -> None:
             os.unlink(temporary)
 
 
+@contextmanager
+def edit_raw() -> Iterator[dict]:
+    """Сериализовать чтение и запись конфига между CLI, BrainBar и панелью."""
+    directory = config_path().parent
+    directory.mkdir(parents=True, exist_ok=True)
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        # Файл конфига заменяется атомарно, поэтому блокируем каталог с постоянным inode.
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        raw = read_raw()
+        yield raw
+        write_raw(raw)
+    finally:
+        os.close(fd)
+
+
 def save_sources(changes: Dict[str, dict]) -> dict:
     """Влить настройки источников в config.json; остальные ключи и поля не трогаются."""
-    raw = read_raw()
-    sources = raw.setdefault("sources", {})
-    for name, values in changes.items():
-        sources.setdefault(name, {}).update(values)
-    write_raw(raw)
+    with edit_raw() as raw:
+        sources = raw.setdefault("sources", {})
+        for name, values in changes.items():
+            sources.setdefault(name, {}).update(values)
     return raw
 
 

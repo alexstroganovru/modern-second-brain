@@ -65,9 +65,12 @@ export function BasePage({ filters, notify, openRecord }: {
   }, [loadFeed]);
   useEffect(() => {
     void loadSources();
+    const refreshSources = () => { void loadSources(); };
+    window.addEventListener("focus", refreshSources);
     api.feedTypes().then(setTypes).catch(() => undefined);
     api.topics().then((d) => setTopics(d.all)).catch(() => undefined);
     api.status().then(setRun).catch(() => undefined);
+    return () => window.removeEventListener("focus", refreshSources);
   }, [loadSources]);
 
   // Пока идёт синхронизация — спрашиваем состояние раз в 3 секунды; закончилась — перечитываем ленту и источники.

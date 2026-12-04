@@ -26,7 +26,7 @@ from test_views import make_cfg, seed  # noqa: E402
 import pathlib as _pathlib, sys as _sys  # noqa: E401
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))  # и для `-m unittest tests.test_X`
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
-from brain import base_views, cli, db, facts, projects, server, setup_views  # noqa: E402
+from brain import base_views, cli, config, db, facts, projects, server, setup_views  # noqa: E402
 
 
 class ServerCase(unittest.TestCase):
@@ -243,11 +243,31 @@ class SetupApiTests(ServerCase):
 
     def test_needs_cookie_and_own_origin(self):
         self.assertEqual(self.call("/api/setup", cookie=False)[0], 401)
-        for path in ("/api/setup/model", "/api/setup/sources/telegram", "/api/setup/sources/telegram/check",
+        for path in ("/api/setup/summaries", "/api/setup/model", "/api/setup/sources/telegram", "/api/setup/sources/telegram/check",
                      "/api/setup/autostart", "/api/setup/knowledge", "/api/setup/finish"):
             with self.subTest(path=path):
                 self.assertEqual(self.call(path, "POST", {}, cookie=False)[0], 401)
                 self.assertEqual(self.call(path, "POST", {}, headers={"Origin": "http://evil.example"})[0], 403)
+
+    def test_summaries_can_be_paused_before_a_model_is_configured(self):
+        sources = dict.fromkeys(setup_views.connectors.ALL)
+        with mock.patch.object(setup_views, "_detect_all", return_value=sources):
+            self.assertTrue(self.call("/api/setup")[1]["model"]["enabled"])
+        self.assertEqual(self.call("/api/setup/summaries", "POST", {"enabled": "false"})[0], 400)
+        self.assertEqual(self.call("/api/setup", "POST", {"llm": {"enabled": False}})[0], 404)
+        self.assertFalse((self.tmp / "config.json").exists())
+        self.assertEqual(self.call("/api/setup/summaries", "POST", {"enabled": False})[1], {"enabled": False})
+        self.assertFalse(self.app.cfg["llm"]["enabled"])
+        self.assertTrue(self.call("/api/status")[1]["setup_needed"])
+        self.assertFalse(self.call("/api/sources")[1]["llm_enabled"])
+
+    def test_summaries_status_reflects_a_change_outside_the_panel(self):
+        config.write_raw({"llm": {"enabled": False}})
+        self.assertTrue(self.app.cfg["llm"]["enabled"])
+        self.assertFalse(self.call("/api/sources")[1]["llm_enabled"])
+        sources = dict.fromkeys(setup_views.connectors.ALL)
+        with mock.patch.object(setup_views, "_detect_all", return_value=sources):
+            self.assertFalse(self.call("/api/setup")[1]["model"]["enabled"])
 
     def test_routes(self):
         with mock.patch.object(setup_views, "state", return_value={"needed": True}):

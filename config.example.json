@@ -1,5 +1,6 @@
 {
   "llm": {
+    "enabled": true,
     "base_url": "https://openrouter.ai/api/v1",
     "api_key": "ВСТАВЬ_КЛЮЧ",
     "model": "название-модели",

@@ -35,6 +35,7 @@ export function SourcesCard({ data, run, starting, onSync }: {
   const errors = data.items.filter((s) => s.error);
   const busy = starting || running(run);
   const runs = Math.ceil(data.pending / data.batch_limit);
+  const queue = data.pending ? `в очереди пересказа ${words(data.pending, RECORDS)}` : "очередь пересказа пуста";
   const dot = (s: SourceRow) => `dot ${s.error ? "err" : s.records ? "" : "off"}`.trim();
   return (
     <div className="card glass srccard" id="sources">
@@ -44,7 +45,7 @@ export function SourcesCard({ data, run, starting, onSync }: {
           <span className="txt">
             <b>{working} из {data.items.length}</b> {plural(working, ["источник приносит", "источника приносят", "источников приносят"])} записи
             {errors.length > 0 && <> · <span className="warn">ошибка: {errors.map((s) => s.title).join(", ")}</span></>}
-            {" · "}{data.pending ? `в очереди пересказа ${words(data.pending, RECORDS)}` : "очередь пересказа пуста"}
+            {" · "}{data.llm_enabled ? queue : `Пересказы выключены · ${queue}`}
             {run?.finished_at && ` · обновлено ${dm(run.finished_at)}, ${hm(run.finished_at)}`}
           </span>
         </div>
@@ -70,7 +71,9 @@ export function SourcesCard({ data, run, starting, onSync }: {
           </table>
           <p className="queue">
             {data.pending
-              ? `Без карточки ${words(data.pending, RECORDS)}: их разберут ${runs === 1 ? "на следующей синхронизации" : `ближайшие ${runs} синхронизации`} (до ${data.batch_limit} за раз). `
+              ? data.llm_enabled
+                ? `Без карточки ${words(data.pending, RECORDS)}: их разберут ${runs === 1 ? "на следующей синхронизации" : `ближайшие ${runs} синхронизации`} (до ${data.batch_limit} за раз). `
+                : `Без карточки ${words(data.pending, RECORDS)}. Очередь продолжит обрабатываться после включения пересказов. `
               : "Очередь пересказа пуста. "}
             «Ещё идут» — разговоры, где меньше 30 минут назад что-то происходило. «Пропущено» — файлы без твоих сообщений
             и из исключённых проектов. Синхронизация по расписанию идёт сама; кнопка запускает её сейчас.

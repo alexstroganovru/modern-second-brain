@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import base_views, config, dashboard, db, folders, graph_views, setup_views, topic_views, views
+from . import base_views, config, dashboard, db, folders, graph_views, llm_settings, setup_views, topic_views, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
 DEFAULT_PORT = 8787
@@ -207,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             return setup_views.state()
         m = re.fullmatch(r"/api/setup/sources/([a-z_]+)(/check)?", path)
         if method != "POST" or not (m or path in ("/api/setup/model", "/api/setup/autostart",
-                                                  "/api/setup/knowledge", "/api/setup/finish")):
+                                                  "/api/setup/knowledge", "/api/setup/finish", "/api/setup/summaries")):
             raise ApiError(404, "Нет такого адреса")
         try:
             if m and m.group(2):
@@ -216,7 +216,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = setup_views.save_source(m.group(1), self.read_json())
             else:
                 step = {"/api/setup/model": setup_views.save_model, "/api/setup/autostart": setup_views.set_autostart,
-                        "/api/setup/knowledge": setup_views.save_knowledge, "/api/setup/finish": setup_views.finish}
+                        "/api/setup/knowledge": setup_views.save_knowledge, "/api/setup/finish": setup_views.finish,
+                        "/api/setup/summaries": llm_settings.save_summaries}
                 result = step[path](self.read_json())
         except RuntimeError as exc:  # launchd или связка ключей отказали: причину показать в карточке шага
             raise ApiError(409, str(exc))

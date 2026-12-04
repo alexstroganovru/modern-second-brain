@@ -94,6 +94,7 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var modelSettingsError: String?
     var loadingModelSettings = false
     var processorView: ProcessorView?
+    var summariesItem: NSMenuItem?
     var modelWindow: ModelSettingsWindow?
     /// Сервер панели, запущенный из значка. Живёт, пока работает значок.
     var serverProcess: Process?
@@ -266,6 +267,7 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         default:
             if !syncErrors.isEmpty { return "Есть ошибки синхронизации" }
             if stale { return "Давно не обновлялось" }
+            if summariesEnabled == false { return "Пересказы выключены" }
             return pending > 0 ? "Карточки ожидают обработки" : "Всё синхронизировано"
         }
     }
@@ -370,6 +372,8 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.processorView = processorView
         settings.addItem(processor)
         command("Модель и провайдер…", #selector(openModelSettings), icon: "sparkles", key: ",", in: settings)
+        summariesItem = command("Пересказы", #selector(toggleSummaries), icon: "doc.text", in: settings)
+        updateProcessorView()
         settings.addItem(.separator())
         command("Запускать при входе", #selector(toggleLogin), icon: "person.crop.circle", in: settings).state =
             SMAppService.mainApp.status == .enabled ? .on : .off
@@ -383,25 +387,39 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: действия
 
+    var summariesEnabled: Bool? { modelSettings["enabled"] as? Bool }
+
     var processorSummary: (title: String, detail: String) {
         let chosen = modelSettings["current"] as? [String: Any] ?? [:]
-        if busy, let active = status["processor"] as? [String: Any], !(active["model"] as? String ?? "").isEmpty {
+        if busy, state == "summarize" || summariesEnabled != false,
+           let active = status["processor"] as? [String: Any], !(active["model"] as? String ?? "").isEmpty {
+            if summariesEnabled == false {
+                return (processorTitle(active), "Пересказы выключены · текущий запрос завершится")
+            }
             let next = processorTitle(chosen)
             return (processorTitle(active), chosen.isEmpty || next == processorTitle(active)
                     ? "Обрабатывает текущий запуск" : "Следующий запуск: " + next)
         }
         if let error = modelSettingsError { return ("Не удалось прочитать настройки", error) }
+        if summariesEnabled == false { return (processorTitle(chosen), "Пересказы выключены") }
         return chosen.isEmpty ? ("Загружаю настройки…", "Провайдер и модель для новых карточек")
             : (processorTitle(chosen), "Для новых карточек")
     }
 
     func updateProcessorView() {
         processorView?.update(processorSummary.title, detail: processorSummary.detail)
+        if let enabled = summariesEnabled {
+            summariesItem?.state = enabled ? .on : .off
+        } else {
+            summariesItem?.state = .mixed
+        }
+        summariesItem?.isEnabled = !loadingModelSettings && summariesEnabled != nil && modelSettingsError == nil
     }
 
     func loadModelSettings() {
         guard !loadingModelSettings else { return }
         loadingModelSettings = true
+        updateProcessorView()
         ModelSettingsClient.request("show") { [weak self] result in
             guard let self = self else { return }
             self.loadingModelSettings = false
@@ -409,7 +427,27 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .success(let data): self.modelSettings = data; self.modelSettingsError = nil
             case .failure(let error): self.modelSettingsError = error.localizedDescription
             }
-            self.updateProcessorView()
+            self.refresh()
+        }
+    }
+
+    @objc func toggleSummaries() {
+        guard !loadingModelSettings, let enabled = summariesEnabled else { return }
+        loadingModelSettings = true
+        updateProcessorView()
+        ModelSettingsClient.request("summaries", payload: ["enabled": !enabled]) { [weak self] result in
+            guard let self = self else { return }
+            self.loadingModelSettings = false
+            switch result {
+            case .success(let data):
+                self.modelSettings["enabled"] = data["enabled"]
+            case .failure(let error):
+                let alert = NSAlert()
+                alert.messageText = "Не удалось изменить настройки пересказов"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+            self.refresh()
         }
     }
 
@@ -534,7 +572,11 @@ final class BrainBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for mi in menu.items {
             if mi.isSeparatorItem { print("—"); continue }
             print(mi.title + (!mi.isEnabled ? " [недоступно]" : "") + (mi.hasSubmenu ? "  ▸" : ""))
-            for sub in mi.submenu?.items ?? [] { print("    " + sub.title) }
+            for sub in mi.submenu?.items ?? [] {
+                let checked = sub === summariesItem ? summariesEnabled.map { $0 ? " [включено]" : " [выключено]" }
+                    ?? " [неизвестно]" : ""
+                print("    " + sub.title + checked)
+            }
         }
         for source in sources { print("    \(source.name): \(source.records) записей, \(source.cards) карточек") }
     }

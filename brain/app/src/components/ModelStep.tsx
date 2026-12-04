@@ -1,5 +1,6 @@
 // Шаг 1 «Модель для пересказов»: SimpleClaw по умолчанию, ключ — в связку ключей, проверка списком моделей.
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Switch } from "glisse";
 import { api, type Check, type SetupModel } from "../api";
 import { CheckResult, SavedSecret, SetupStep, type StepMark } from "./SetupParts";
 
@@ -14,8 +15,9 @@ export function modelReady(model: SetupModel): boolean {
 }
 
 // mark считает страница: ключ сохранён, но проверка не прошла — шаг ещё не готов.
-export function ModelStep({ model, mark, onSaved }: {
+export function ModelStep({ model, mark, onSaved, onSummariesChanged }: {
   model: SetupModel; mark: StepMark; onSaved: (model: SetupModel, check: Check) => void;
+  onSummariesChanged: (enabled: boolean) => void;
 }) {
   const builtins = model.providers.filter((p) => !p.custom);
   const startsBuiltin = builtins.some((p) => p.base_url === model.base_url);
@@ -26,6 +28,28 @@ export function ModelStep({ model, mark, onSaved }: {
   const [replace, setReplace] = useState(false);
   const [check, setCheck] = useState<Check | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savingSummaries, setSavingSummaries] = useState(false);
+  const [summariesError, setSummariesError] = useState<Check | null>(null);
+
+  useEffect(() => {
+    if (savingSummaries) return;
+    let revision = 0;
+    const refresh = () => {
+      const current = ++revision;
+      api.setup().then(({ model }) => {
+        if (current !== revision) return;
+        setSummariesError(null);
+        onSummariesChanged(model.enabled);
+      }).catch((e: Error) => {
+        if (current === revision) setSummariesError({ ok: false, text: e.message });
+      });
+    };
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      revision++;
+    };
+  }, [onSummariesChanged, savingSummaries]);
 
   const url = choice === OWN ? ownUrl.trim() : choice;
   const provider = model.providers.find((p) => p.base_url === url);
@@ -58,11 +82,29 @@ export function ModelStep({ model, mark, onSaved }: {
       setBusy(false);
     }
   };
-  const canSave = !busy && !!url && !!name.trim() && (!requiresKey || hasKey || !!key.trim());
+  const toggleSummaries = async (enabled: boolean) => {
+    setSavingSummaries(true);
+    setSummariesError(null);
+    try {
+      const result = await api.saveSummaries(enabled);
+      onSummariesChanged(result.enabled);
+    } catch (e) {
+      setSummariesError({ ok: false, text: (e as Error).message });
+    } finally {
+      setSavingSummaries(false);
+    }
+  };
+  const canSave = !busy && !savingSummaries && !!url && !!name.trim() && (!requiresKey || hasKey || !!key.trim());
 
   return (
     <SetupStep n={1} id="s-model" title="Модель для пересказов" mark={mark}
-      lead="Модель пересказывает записи: название, суть, ключевые слова. Без неё поиск идёт по сырому тексту, а граф — без связей.">
+      lead="Модель добавляет к записям название, краткое содержание и ключевые слова. Записи доступны в поиске и без пересказов.">
+      <label className="su-row su-switch">
+        <Switch className="su-summaries" aria-label="Пересказывать записи" checked={model.enabled}
+          disabled={savingSummaries} onCheckedChange={toggleSummaries} />
+        <span>Пересказывать записи</span>
+      </label>
+      <CheckResult check={summariesError} />
       {simple && (
         <div className="su-provider">
           <b>SimpleClaw</b><span>доступ к моделям за рубли и без VPN</span><span className="hint">модель {name || "—"}</span>
@@ -90,8 +132,8 @@ export function ModelStep({ model, mark, onSaved }: {
         <span aria-hidden="true">ⓘ</span>
         {simple ? (
           <div>
-            Текст записей — твоя переписка, письма, разговоры с ИИ — уходит на пересказ в SimpleClaw, а оттуда внешним
-            поставщикам моделей.
+            При включённых пересказах текст записей (переписка, письма и разговоры) уходит в SimpleClaw, а оттуда
+            внешним поставщикам моделей.
             <details>
               <summary>Что именно и куда</summary>
               <ul>
@@ -102,7 +144,8 @@ export function ModelStep({ model, mark, onSaved }: {
             </details>
           </div>
         ) : (
-          <div>Текст записей уходит на пересказ провайдеру {provider?.name ?? "по этому адресу"}; база остаётся на этом компьютере.</div>
+          <div>При включённых пересказах текст записей уходит провайдеру {provider?.name ?? "по этому адресу"}.
+            База остаётся на этом компьютере.</div>
         )}
       </div>
       <details className="su-more" open={!simple}>

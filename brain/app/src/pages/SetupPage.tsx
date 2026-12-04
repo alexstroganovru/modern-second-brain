@@ -35,12 +35,15 @@ export function SetupPage({ notify, onStep, onDone }: {
     }).catch((e: Error) => setError(e.message));
   }, []);
   useEffect(() => { load(); }, [load]);
+  const setSummariesEnabled = useCallback((enabled: boolean) => {
+    setState((s) => s && { ...s, model: { ...s.model, enabled } });
+  }, []);
 
   const first = state?.needed ?? false;
   const count = state ? state.sources.filter((s) => on[s.source] && ready(s)).length : 0;
   const modelOk = !!state && modelReady(state.model) && modelCheck?.ok !== false;
   const marks: StepMark[] = state ? [
-    modelOk ? "done" : "need",
+    !state.model.enabled ? "skip" : modelOk ? "done" : "need",
     count > 0 ? "done" : "need",
     "opt",
     auto ? "done" : "skip",
@@ -112,8 +115,9 @@ export function SetupPage({ notify, onStep, onDone }: {
       </header>
 
       <div className="su-steps">
-        <ModelStep model={state.model} mark={marks[0]} onSaved={(model, check) => {
-          setState((cur) => cur && { ...cur, model });
+        <ModelStep model={state.model} mark={marks[0]} onSummariesChanged={setSummariesEnabled} onSaved={(model, check) => {
+          // Ответ проверки модели может прийти после переключения пересказов.
+          setState((cur) => cur && { ...cur, model: { ...model, enabled: cur.model.enabled } });
           setModelCheck(check);
         }} />
         <SourcesStep sources={state.sources} on={on} first={first} onSaved={saveSource}
@@ -173,7 +177,7 @@ export function SetupPage({ notify, onStep, onDone }: {
               {count > 0 ? (
                 <>
                   <b>{count} {plural(count, ["источник", "источника", "источников"])}</b>
-                  {" · "}{modelOk ? "модель готова" : "без модели"}
+                  {" · "}{!state.model.enabled ? "пересказы выключены" : modelOk ? "модель готова" : "без модели"}
                   {" · "}{auto ? "автозапуск включится" : "без автозапуска"}
                   <span className="long"><br />Первый прогон почты и GitHub за 2 года долгий — пользоваться панелью можно сразу.</span>
                 </>

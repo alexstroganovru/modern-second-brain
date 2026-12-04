@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
-from . import facts, summarize
+from . import facts, llm_settings, summarize
 
 OPS = ("add", "replace", "close", "cancel", "same", "outdated")
 # Большой теме не нужно показывать всю историю: хватает фактов, которые упоминали последними.
@@ -141,6 +141,8 @@ def pending_by_family(conn: sqlite3.Connection) -> Dict[int, List[dict]]:
 
 def run(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print) -> Optional[Tuple[int, int]]:
     llm = cfg["llm"]
+    if llm_settings.enabled() is False:
+        return 0, 0
     if not summarize.configured(llm):
         log("сведение фактов пропущено: в config.json не задана модель (llm.base_url и llm.model)")
         return None
@@ -164,6 +166,8 @@ def run(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print)
             try:
                 answer = summarize.chat(llm, SYSTEM, build_input(topic, active, chunk, names))
                 chosen = parse_ops(answer)
+            except summarize.SummariesPaused:
+                return done, failed
             except Exception as exc:
                 conn.executemany("UPDATE fact_candidates SET error = ? WHERE id = ?",
                                  [(str(exc)[:500], c["id"]) for c in chunk])

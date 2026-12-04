@@ -11,6 +11,9 @@
 .su-body { margin-top: 14px; }
 .su-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .su-switch { cursor: pointer; }
+/* Цвет пересказов меняется сразу после сохранения, пока бегунок ещё движется. */
+.su-summaries[aria-checked="false"] { --lg-on: transparent; }
+.su-summaries[aria-checked="true"] { --lg-off: var(--lg-on); }
 .su-note { margin: 8px 0 0 48px; }
 .su-indent { margin-left: 48px; }
 .grow { flex: 1; min-width: 0; }

@@ -3,6 +3,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,11 @@ class MenubarTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "menubar"
         bundle = cls.tmp / "BrainBar.app" / "Contents"
         (bundle / "MacOS").mkdir(parents=True)
-        shutil.copyfile(source / "Info.plist", bundle / "Info.plist")
+        with (source / "Info.plist").open("rb") as file:
+            info = plistlib.load(file)
+        info["BrainDir"] = str(source.parent)
+        with (bundle / "Info.plist").open("wb") as file:
+            plistlib.dump(info, file)
         cls.binary = bundle / "MacOS" / "BrainBar"
         subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-parse-as-library",
                         "-module-cache-path", str(cls.tmp / "cache"), "-o", str(cls.binary),
@@ -44,7 +49,8 @@ class MenubarTests(unittest.TestCase):
         path = self.tmp / "status.json"
         path.write_text(json.dumps(self.status if state is None else state))
         result = subprocess.run([str(self.binary), "--dump", "--status", str(path)],
-                                env={**os.environ, "BRAIN_CONFIG": str(self.config_path), "BRAIN_LLM_API_KEY": ""},
+                                env={**os.environ, "BRAIN_CONFIG": str(self.config_path), "BRAIN_LLM_API_KEY": "",
+                                     "BRAIN_SECURITY": "/usr/bin/false"},
                                 check=True, capture_output=True, text=True, timeout=15)
         self.assertIn("значок:", result.stdout, "AppKit не запустился: тесту нужен доступ к сессии macOS")
         return result.stdout
@@ -69,6 +75,30 @@ class MenubarTests(unittest.TestCase):
         self.assertIn("Следующий запуск: OpenAI · test-model", menu)
         self.status["state"] = "idle"
         self.assertIn("модель: OpenAI · test-model", self.dump())
+
+    def test_active_model_stays_visible_when_config_cannot_be_read(self):
+        self.config_path.write_text("{")
+        self.status.update(state="summarize", pid=os.getpid(),
+                           processor={"provider": "SimpleClaw", "model": "old-model"})
+        menu = self.dump()
+        self.assertIn("модель: SimpleClaw · old-model", menu)
+        self.assertIn("Пересказы [неизвестно]", menu)
+        self.status["state"] = "idle"
+        self.assertIn("Не удалось прочитать настройки", self.dump())
+
+    def test_summaries_menu_reflects_the_shared_setting(self):
+        self.assertIn("    Пересказы [включено]", self.dump())
+        config = json.loads(self.config_path.read_text())
+        config["llm"]["enabled"] = False
+        self.config_path.write_text(json.dumps(config))
+        self.status["pending"] = 5
+        menu = self.dump()
+        self.assertIn("    Пересказы [выключено]", menu)
+        self.assertIn("Пересказы выключены", menu)
+        self.assertIn("В очереди 5 карточек", menu)
+        self.status.update(state="summarize", pid=os.getpid(),
+                           processor={"provider": "SimpleClaw", "model": "old-model"})
+        self.assertIn("Пересказы выключены · текущий запрос завершится", self.dump())
 
     def test_source_error_is_visible_even_when_run_finished(self):
         self.status["sync_errors"] = [{"source": "kimi", "error": "Не прочитан журнал"}]

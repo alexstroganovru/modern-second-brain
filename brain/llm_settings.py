@@ -63,12 +63,33 @@ def processor(llm: dict) -> dict:
 
 def read_raw() -> dict:
     data = config.read_raw()
+    _validate(data)
+    return data
+
+
+def _validate(data: dict) -> None:
     if not isinstance(data.get("llm", {}), dict):
         raise ValueError("В config.json ожидается объект настроек с секцией llm.")
     profiles = data.get("llm", {}).get("profiles", {})
     if not isinstance(profiles, dict) or any(not isinstance(p, dict) for p in profiles.values()):
         raise ValueError("В llm.profiles ожидаются настройки провайдеров.")
-    return data
+
+
+def enabled(llm: dict = None) -> bool:
+    llm = config.load()["llm"] if llm is None else llm
+    return llm.get("enabled", config.DEFAULTS["llm"]["enabled"])
+
+
+def save_summaries(payload: dict) -> dict:
+    enabled = payload.get("enabled")
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled должен быть true или false.")
+    with config.edit_raw() as raw:
+        _validate(raw)
+        if not config.config_path().exists():
+            raw["setup"] = {"done": False}
+        raw.setdefault("llm", {})["enabled"] = enabled
+    return {"enabled": enabled}
 
 
 def profile(raw: dict, url: str) -> dict:
@@ -123,7 +144,8 @@ def describe(raw: dict = None) -> dict:
             "custom": url not in [base for _, base, _ in PROVIDERS],
             "requires_key": any(url == base and required for _, base, required in PROVIDERS),
         })
-    return {"current": {**processor(llm), "base_url": current_url}, "providers": providers}
+    return {"current": {**processor(llm), "base_url": current_url}, "providers": providers,
+            "enabled": enabled(llm) is not False}
 
 
 def candidate(payload: dict, raw: dict) -> dict:
@@ -189,28 +211,28 @@ def models(payload: dict) -> dict:
 
 
 def save(payload: dict) -> dict:
-    raw = read_raw()  # Сохранить все прочие настройки, включая правки с момента открытия окна.
-    chosen = candidate(payload, raw)
-    if not chosen.get("model"):
-        raise ValueError("Выбери модель из списка или введи её название.")
-    if any(chosen["base_url"] == base and required for _, base, required in PROVIDERS) and not api_key(chosen):
-        raise ValueError("Для этого провайдера нужен API-ключ.")
-    in_config = None
-    if "api_key" in payload and chosen.get("api_key"):
-        try:
-            secret_store.put(KEY_SERVICE, chosen["base_url"], chosen["api_key"])
-            chosen["api_key"] = ""  # ключ в связке ключей; старый ключ из config.json уходит
-        except (RuntimeError, ValueError) as exc:
-            in_config = str(exc)  # связка ключей недоступна: ключ остаётся в config.json с правами 600
-    llm = raw.setdefault("llm", {})
-    profiles = llm.setdefault("profiles", {})
-    old_url = endpoint(llm["base_url"]) if llm.get("base_url") else ""
-    if old_url:
-        profiles[old_url] = profile(raw, old_url)
-    profiles[chosen["base_url"]] = {key: chosen[key] for key in PROFILE_FIELDS if key in chosen}
-    llm.update({key: chosen.get(key, "" if key == "api_key" else None) for key in PROFILE_FIELDS})
-    llm["base_url"] = chosen["base_url"]
-    config.write_raw(raw)
+    with config.edit_raw() as raw:
+        _validate(raw)
+        chosen = candidate(payload, raw)
+        if not chosen.get("model"):
+            raise ValueError("Выбери модель из списка или введи её название.")
+        if any(chosen["base_url"] == base and required for _, base, required in PROVIDERS) and not api_key(chosen):
+            raise ValueError("Для этого провайдера нужен API-ключ.")
+        in_config = None
+        if "api_key" in payload and chosen.get("api_key"):
+            try:
+                secret_store.put(KEY_SERVICE, chosen["base_url"], chosen["api_key"])
+                chosen["api_key"] = ""  # ключ в связке ключей; старый ключ из config.json уходит
+            except (RuntimeError, ValueError) as exc:
+                in_config = str(exc)  # связка ключей недоступна: ключ остаётся в config.json с правами 600
+        llm = raw.setdefault("llm", {})
+        profiles = llm.setdefault("profiles", {})
+        old_url = endpoint(llm["base_url"]) if llm.get("base_url") else ""
+        if old_url:
+            profiles[old_url] = profile(raw, old_url)
+        profiles[chosen["base_url"]] = {key: chosen[key] for key in PROFILE_FIELDS if key in chosen}
+        llm.update({key: chosen.get(key, "" if key == "api_key" else None) for key in PROFILE_FIELDS})
+        llm["base_url"] = chosen["base_url"]
     result = describe(raw)
     if in_config is not None:
         result["stored_in_config"] = True  # экран «Настройка» покажет причину и ручную команду
