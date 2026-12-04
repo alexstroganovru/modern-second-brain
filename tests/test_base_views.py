@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_views import NOW, card, fresh_db, record, seed  # noqa: E402
+import pathlib as _pathlib, sys as _sys  # noqa: E401
+_sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))  # и для `-m unittest tests.test_X`
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import base_views, db, facts, status as status_mod, topic_views  # noqa: E402
 from brain.connectors.base import Record  # noqa: E402

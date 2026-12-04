@@ -16,6 +16,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import pathlib as _pathlib, sys as _sys  # noqa: E401
+_sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))  # и для `-m unittest tests.test_X`
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from brain import autostart, cli, config, connectors, secret_store, server  # noqa: E402
 from brain.connectors.base import Connector, Field  # noqa: E402
