@@ -63,7 +63,7 @@ export function SetupPage({ notify, onStep, onDone }: {
   }
 
   const saveSource = (source: SetupSource) => {
-    setState({ ...state, sources: state.sources.map((s) => (s.source === source.source ? source : s)) });
+    setState((cur) => cur && { ...cur, sources: cur.sources.map((s) => (s.source === source.source ? source : s)) });
     setOn((prev) => ({ ...prev, [source.source]: source.enabled }));
   };
   const toggleAuto = async (next: boolean) => {
@@ -72,7 +72,7 @@ export function SetupPage({ notify, onStep, onDone }: {
     if (first) return; // на первом запуске — по «Готово»
     try {
       const result = await api.setupAutostart(next);
-      setState({ ...state, autostart: { on: result.on, status: result.status } });
+      setState((cur) => cur && { ...cur, autostart: { on: result.on, status: result.status } });
       setAuto(result.on);
     } catch (e) {
       setAuto(!next);
@@ -113,7 +113,7 @@ export function SetupPage({ notify, onStep, onDone }: {
 
       <div className="su-steps">
         <ModelStep model={state.model} mark={marks[0]} onSaved={(model, check) => {
-          setState({ ...state, model });
+          setState((cur) => cur && { ...cur, model });
           setModelCheck(check);
         }} />
         <SourcesStep sources={state.sources} on={on} first={first} onSaved={saveSource}
