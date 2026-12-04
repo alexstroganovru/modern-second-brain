@@ -252,10 +252,32 @@ def cmd_update(args, cfg) -> int:
     if out.returncode != 0:
         print("Не обновилось: в папке есть свои правки или ветка разошлась. Данные не тронуты.")
         return 1
-    if autostart.enabled():
-        autostart.enable(root)  # пути могли поменяться вместе с кодом
+    problem = False
+    try:
+        if autostart.enabled():
+            autostart.enable(root)  # пути могли поменяться вместе с кодом
+    except RuntimeError as exc:
+        problem = True
+        print(f"Код обновлён, но автозапуск не переустановился: {exc}\n"
+              "Включи его заново командой: brain autostart on")
+    _stop_old_server(cfg)
     print("Готово. Перезапусти Claude Code, Codex и другие MCP-клиенты, чтобы они подхватили новые инструменты.")
-    return 0
+    return 1 if problem else 0
+
+
+def _stop_old_server(cfg, kill=None) -> None:
+    """Панель, запущенная до обновления, работает на старом коде: останавливаем её (SIGTERM — штатное завершение)."""
+    import os
+    import signal
+    from . import server
+    running = server.read_state(cfg)  # только живой сервер brain: pid проверен через /api/ping
+    if not running or running["pid"] == os.getpid():
+        return
+    try:
+        (kill or os.kill)(running["pid"], signal.SIGTERM)
+    except OSError:
+        return
+    print("Панель работала на старом коде — остановил её. Открой заново: brain serve --open")
 
 
 def build_parser() -> argparse.ArgumentParser:

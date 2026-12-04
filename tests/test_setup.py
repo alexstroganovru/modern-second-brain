@@ -5,6 +5,7 @@ import io
 import json
 import os
 import plistlib
+import signal
 import sys
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
-from brain import autostart, cli, config, connectors, secret_store  # noqa: E402
+from brain import autostart, cli, config, connectors, secret_store, server  # noqa: E402
 from brain.connectors.base import Connector, Field  # noqa: E402
 from brain.connectors.chatgpt_export import ChatGPTExportConnector  # noqa: E402
 from brain.connectors.claude_code import ClaudeCodeConnector  # noqa: E402
@@ -153,7 +154,8 @@ class AutostartTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.calls = self.tmp / "calls"
         fake = fake_command(self.tmp, f'echo "$@" >> "{self.calls}"\n[ "$1" = print ] && exit "${{FAKE_PRINT_RC:-1}}"\nexit 0\n')
-        for name, value in (("LAUNCHCTL", str(fake)), ("AGENTS", self.tmp / "agents"), ("LOG", self.tmp / "logs" / "sync.log")):
+        for name, value in (("LAUNCHCTL", str(fake)), ("AGENTS", self.tmp / "agents"), ("LOG", self.tmp / "logs" / "sync.log"),
+                            ("RETRY_DELAY", 0)):
             patcher = mock.patch.object(autostart, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -196,12 +198,65 @@ class AutostartTests(unittest.TestCase):
         self.assertIn("launchctl bootstrap", str(ctx.exception))
 
 
+    def test_enable_retries_bootstrap_after_transient_failure(self):
+        counter = self.tmp / "tries"
+        flaky = fake_command(self.tmp, f'echo "$@" >> "{self.calls}"\n[ "$1" = bootstrap ] && {{ echo x >> "{counter}"; '
+                                       f'[ "$(wc -l < "{counter}")" -lt 3 ] && {{ echo "Bootstrap failed: 5" >&2; exit 5; }}; }}\nexit 0\n')
+        with mock.patch.object(autostart, "LAUNCHCTL", str(flaky)):
+            autostart.enable(Path("/opt/brain"))
+        self.assertEqual(len([l for l in self.log() if l.startswith("bootstrap")]), 3)
+
+    def test_failed_bootstrap_keeps_legacy_agent(self):
+        legacy = self.tmp / "agents" / "com.vladilen.brain-sync.plist"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("старый")
+        refuse = fake_command(self.tmp, f'echo "$@" >> "{self.calls}"\n[ "$1" = bootstrap ] && {{ echo "Bootstrap failed: 5" >&2; exit 5; }}\nexit 0\n')
+        with mock.patch.object(autostart, "LAUNCHCTL", str(refuse)):
+            with self.assertRaises(RuntimeError):
+                autostart.enable(Path("/opt/brain"))
+        self.assertTrue(legacy.exists())  # без нового агента старый не трогаем
+        self.assertEqual(len([l for l in self.log() if l.startswith("bootstrap")]), 3)
+
+
 class CliCommandTests(unittest.TestCase):
     def test_update_needs_git_checkout(self):
         out = io.StringIO()
         with mock.patch.object(config, "ROOT", Path(tempfile.mkdtemp())), redirect_stdout(out):
             self.assertEqual(cli.main(["update"]), 1)
         self.assertIn("не через git", out.getvalue())
+
+    def run_update(self, enabled=True, enable_error=None, running=None):
+        """brain update на подменённых git, launchd и server.json: ни один настоящий процесс не затрагивается."""
+        root = Path(tempfile.mkdtemp())
+        (root / ".git").mkdir()
+        out = io.StringIO()
+        done = mock.Mock(returncode=0, stdout="Already up to date.", stderr="")
+        with mock.patch.object(config, "ROOT", root), mock.patch("subprocess.run", return_value=done), \
+                mock.patch.object(autostart, "enabled", return_value=enabled), \
+                mock.patch.object(autostart, "enable", side_effect=enable_error) as enable, \
+                mock.patch.object(server, "read_state", return_value=running), \
+                mock.patch("os.kill") as kill, redirect_stdout(out):
+            code = cli.main(["update"])
+        return code, out.getvalue(), enable, kill
+
+    def test_update_stops_server_running_old_code(self):
+        code, text, _, kill = self.run_update(running={"pid": 424242, "port": 8787, "token": "t"})
+        self.assertEqual(code, 0)
+        kill.assert_called_once_with(424242, signal.SIGTERM)
+        self.assertIn("brain serve --open", text)
+
+    def test_update_without_running_server_signals_nobody(self):
+        code, _, _, kill = self.run_update(running=None)
+        self.assertEqual(code, 0)
+        kill.assert_not_called()
+
+    def test_update_reports_autostart_failure_without_traceback(self):
+        code, text, _, kill = self.run_update(enable_error=RuntimeError("Bootstrap failed: 5"),
+                                              running={"pid": 424242, "port": 8787, "token": "t"})
+        self.assertEqual(code, 1)
+        self.assertIn("Bootstrap failed: 5", text)
+        self.assertIn("brain autostart on", text)
+        kill.assert_called_once()  # панель всё равно останавливаем: код уже новый
 
     def test_autostart_status_command(self):
         out = io.StringIO()

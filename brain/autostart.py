@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import plistlib
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -17,6 +18,8 @@ LABEL = "local.brain.sync"
 LEGACY_LABELS = ("com.vladilen.brain-sync",)  # метка ранних версий: снимаем при включении
 LAUNCHCTL = "/bin/launchctl"
 AGENTS = Path.home() / "Library" / "LaunchAgents"
+BOOTSTRAP_TRIES = 3
+RETRY_DELAY = 1.0  # секунд между попытками; тесты ставят 0
 LOG = Path.home() / "Library" / "Logs" / "brain-sync.log"
 
 
@@ -64,17 +67,23 @@ def _log_text() -> str:
 
 
 def enable(root: Path = config.ROOT) -> str:
-    for label in LEGACY_LABELS:
-        _unload(label)
     path = plist_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     Path(LOG).parent.mkdir(parents=True, exist_ok=True)
     _launchctl("bootout", f"{_domain()}/{LABEL}")  # перезапуск с новым plist
     path.write_bytes(render(root))
-    out = _launchctl("bootstrap", _domain(), str(path))
-    if out.returncode != 0:
+    # bootstrap сразу после bootout иногда отвечает «Bootstrap failed: 5» — launchd ещё выгружает задачу.
+    for attempt in range(BOOTSTRAP_TRIES):
+        out = _launchctl("bootstrap", _domain(), str(path))
+        if out.returncode == 0:
+            break
+        if attempt + 1 < BOOTSTRAP_TRIES:
+            time.sleep(RETRY_DELAY)
+    else:
         reason = out.stderr.strip() or f"код {out.returncode}"
         raise RuntimeError(f"{reason}; вручную: launchctl bootstrap {_domain()} {path}")
+    for label in LEGACY_LABELS:  # прежнюю метку снимаем, только когда новая встала
+        _unload(label)
     return f"синхронизация каждые 15 минут, журнал: {_log_text()}"
 
 
