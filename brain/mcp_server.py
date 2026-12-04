@@ -177,12 +177,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "text": {"type": "string", "description": "Одно утверждение одной фразой: «Цена клуба — 7000 ₽ в месяц»"},
+                "text": {"type": "string", "description": "Одно утверждение одной фразой: «Цена подписки — 990 ₽ в месяц»"},
                 "topic": {"type": "string", "description": "Тема: проект, человек или компания, область или «я»"},
                 "type": {"type": "string", "enum": list(facts.TYPES)},
                 "topic_kind": {"type": "string", "enum": list(facts.KINDS), "description": "Вид темы, если она новая"},
                 "parent": {"type": "string", "description": "Если тема новая и она часть проекта (лендинг, акция, "
-                                                         "бот клуба) — имя этого проекта"},
+                                                         "бот магазина) — имя этого проекта"},
                 "due": {"type": "string", "description": "Срок задачи или договорённости, ГГГГ-ММ-ДД"},
                 "replaces": {"type": "array", "items": {"type": "integer"},
                              "description": "Номера фактов, которые этот заменяет"},

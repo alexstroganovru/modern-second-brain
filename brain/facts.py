@@ -412,7 +412,7 @@ def remember(conn: sqlite3.Connection, text, topic: str, type_: str, topic_kind:
     Заменить и закрыть можно только факты того же дерева тем: запись о клубе не закрывает задачу Simple Claw."""
     text = " ".join(str(text or "").split())
     if len(text.split()) < 2:
-        raise ValueError("text: нужен факт целой фразой, хотя бы два слова: «Цена клуба — 7000 ₽ в месяц»")
+        raise ValueError("text: нужен факт целой фразой, хотя бы два слова: «Цена подписки — 990 ₽ в месяц»")
     if not " ".join(str(topic or "").split()):
         raise ValueError("topic: нужна тема — проект, человек, область или «я»")
     if type_ not in TYPES:
