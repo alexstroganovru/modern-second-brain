@@ -163,7 +163,7 @@ def state() -> dict:
 def save_model(payload: dict) -> dict:
     """{base_url, model, api_key?}: сохранить (ключ — в связку ключей), затем проверить списком моделей."""
     _begin()
-    llm_settings.save(payload)
+    saved = llm_settings.save(payload)
     url = llm_settings.endpoint(payload.get("base_url", ""))
     model = str(payload.get("model") or "").strip()
     try:
@@ -174,6 +174,10 @@ def save_model(payload: dict) -> dict:
             check = {"ok": True, "text": f"ключ работает, но модели {model} нет в списке провайдера"}
     except (RuntimeError, ValueError) as exc:
         check = {"ok": False, "text": str(exc)}
+    if saved.get("stored_in_config"):
+        check = dict(check, text=check["text"] + " Связка ключей не приняла ключ — он сохранён в config.json; "
+                                                 "чтобы перенести его в связку ключей, выполни команду:",
+                     command=secret_store.add_command(llm_settings.KEY_SERVICE, url))
     return {"model": model_state(), "check": check}
 
 

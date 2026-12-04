@@ -119,6 +119,18 @@ class SetupViewsTests(unittest.TestCase):
         self.assertNotIn("sk-secret", json.dumps(result) + self.path.read_text())
         self.assertEqual(self.stored()["setup"], {"done": False})
 
+    def test_model_key_refused_by_keychain_stays_in_config_with_manual_command(self):
+        with mock.patch.object(secret_store, "put", side_effect=RuntimeError("связка ключей не приняла запись (1)")), \
+                mock.patch.object(llm_settings, "models", return_value={"models": ["gpt-6-luna"]}):
+            result = setup_views.save_model({"base_url": "https://simple-claw.ru/v1", "model": "gpt-6-luna",
+                                             "api_key": "sk-secret"})
+        check = result["check"]
+        self.assertIn("Связка ключей не приняла ключ", check["text"])
+        self.assertIn("config.json", check["text"])
+        self.assertEqual(check["command"], "security add-generic-password -U -s brain-llm -a https://simple-claw.ru/v1 -w")
+        self.assertTrue(result["model"]["has_key"])  # ключ работает: лежит в config.json
+        self.assertNotIn("sk-secret", json.dumps(result))
+
     def test_model_check_reports_missing_model_and_provider_error(self):
         with mock.patch.object(llm_settings, "models", return_value={"models": ["other"]}):
             result = setup_views.save_model({"base_url": "https://simple-claw.ru/v1", "model": "gpt-6-luna",
