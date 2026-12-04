@@ -34,8 +34,12 @@ def needed(raw: Optional[dict] = None) -> bool:
     """Настройка нужна, если config.json нет или в нём setup.done = false. Старые установки без ключа setup — нет."""
     if not config.config_path().exists():
         return True
-    raw = config.read_raw() if raw is None else raw
-    return raw.get("setup", {}).get("done") is False
+    try:
+        raw = config.read_raw() if raw is None else raw
+    except (OSError, ValueError):
+        return False  # битый config.json не должен ронять /api/status; чинит его человек
+    setup = raw.get("setup") if isinstance(raw, dict) else None
+    return isinstance(setup, dict) and setup.get("done") is False
 
 
 def _begin() -> None:

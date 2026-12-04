@@ -101,6 +101,11 @@ class SetupViewsTests(unittest.TestCase):
         self.path.write_text(json.dumps({"llm": {"model": "m"}}))
         self.assertFalse(setup_views.state()["needed"])
 
+    def test_malformed_config_does_not_raise_in_needed(self):
+        for text in ("{не json", "[1, 2]", json.dumps({"setup": "oops"}), json.dumps({"setup": None})):
+            self.path.write_text(text)
+            self.assertFalse(setup_views.needed(), text)
+
     def test_first_save_starts_setup_until_finish(self):
         setup_views.save_knowledge({"enabled": True, "owner": "Иван"})
         self.assertEqual(self.stored()["setup"], {"done": False})
