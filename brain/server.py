@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import base_views, dashboard, db, folders, graph_views, topic_views, views
+from . import base_views, config, dashboard, db, folders, graph_views, setup_views, topic_views, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
 DEFAULT_PORT = 8787
@@ -164,6 +164,8 @@ class Handler(BaseHTTPRequestHandler):
         def q(name: str) -> str:
             return (query.get(name) or [""])[0]
 
+        if path == "/api/setup" or path.startswith("/api/setup/"):
+            return self.api_setup(method, path)
         conn = self.app.connect()
         try:
             if method == "GET" and path == "/api/home":
@@ -171,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/status":
                 # Интерфейс спрашивает раз в 30 секунд: заодно пересчитываем темы, если прошла синхронизация.
                 self.app.similar.warm(self.app.connect, self.app.cfg)
-                return views.sync_state(conn, self.app.cfg)
+                return dict(views.sync_state(conn, self.app.cfg), setup_needed=setup_views.needed())
             if method == "GET" and path == "/api/search":
                 return views.search(conn, self.app.cfg, q("q"), atom_type=q("type") or None,
                                     days=_int(q("days"), "days"), source=q("source") or None,
@@ -198,6 +200,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_topics(conn, method, path)
         finally:
             conn.close()
+
+    # Экран «Настройка». Источник в адресе — ключ из connectors.ALL.
+    def api_setup(self, method: str, path: str) -> dict:
+        if method == "GET" and path == "/api/setup":
+            return setup_views.state()
+        m = re.fullmatch(r"/api/setup/sources/([a-z_]+)(/check)?", path)
+        if method != "POST" or not (m or path in ("/api/setup/model", "/api/setup/autostart",
+                                                  "/api/setup/knowledge", "/api/setup/finish")):
+            raise ApiError(404, "Нет такого адреса")
+        try:
+            if m and m.group(2):
+                result = setup_views.check_source(m.group(1))
+            elif m:
+                result = setup_views.save_source(m.group(1), self.read_json())
+            else:
+                step = {"/api/setup/model": setup_views.save_model, "/api/setup/autostart": setup_views.set_autostart,
+                        "/api/setup/knowledge": setup_views.save_knowledge, "/api/setup/finish": setup_views.finish}
+                result = step[path](self.read_json())
+        except RuntimeError as exc:  # launchd или связка ключей отказали: причину показать в карточке шага
+            raise ApiError(409, str(exc))
+        self.app.cfg = config.load()  # источники, модель и слой знаний поменялись — без перезапуска сервера
+        return result
 
     # Раздел «Проекты»: темы, их правка и привязка папок. Имя темы и ключ папки в адресе — encodeURIComponent.
     TOPIC_EDITS = {"rename": (topic_views.rename_topic, "name"), "parent": (topic_views.set_parent, "parent"),

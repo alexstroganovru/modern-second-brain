@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_views import make_cfg, seed  # noqa: E402
-from brain import base_views, cli, db, facts, projects, server  # noqa: E402
+from brain import base_views, cli, db, facts, projects, server, setup_views  # noqa: E402
 
 
 class ServerCase(unittest.TestCase):
@@ -227,6 +227,54 @@ class BaseApiTests(ServerCase):
             status, body, _ = self.call("/api/sync", "POST", {})
         self.assertEqual((status, body["error"]), (409, "Синхронизация уже идёт"))
         self.assertEqual(self.call("/api/sync", "POST", {}, headers={"Origin": "http://evil.example"})[0], 403)
+
+
+class SetupApiTests(ServerCase):
+    def setUp(self):
+        super().setUp()
+        # После сохранения шага сервер перечитывает config.json: здесь — временный, с той же базой.
+        env = mock.patch.dict(os.environ, {"BRAIN_CONFIG": str(self.tmp / "config.json"),
+                                           "BRAIN_DB": self.cfg["db_path"]})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_needs_cookie_and_own_origin(self):
+        self.assertEqual(self.call("/api/setup", cookie=False)[0], 401)
+        for path in ("/api/setup/model", "/api/setup/sources/telegram", "/api/setup/sources/telegram/check",
+                     "/api/setup/autostart", "/api/setup/knowledge", "/api/setup/finish"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, "POST", {}, cookie=False)[0], 401)
+                self.assertEqual(self.call(path, "POST", {}, headers={"Origin": "http://evil.example"})[0], 403)
+
+    def test_routes(self):
+        with mock.patch.object(setup_views, "state", return_value={"needed": True}):
+            self.assertEqual(self.call("/api/setup")[1], {"needed": True})
+        with mock.patch.object(setup_views, "save_source", return_value={"check": None}) as save:
+            self.assertEqual(self.call("/api/setup/sources/telegram", "POST", {"enabled": False})[0], 200)
+        save.assert_called_once_with("telegram", {"enabled": False})
+        with mock.patch.object(setup_views, "check_source", return_value={"ok": True, "text": "ok"}) as check:
+            self.assertEqual(self.call("/api/setup/sources/telegram/check", "POST", {})[1]["text"], "ok")
+        check.assert_called_once_with("telegram")
+        with mock.patch.object(setup_views, "save_knowledge", return_value={"enabled": True, "owner": "Я"}):
+            self.assertEqual(self.call("/api/setup/knowledge", "POST", {"enabled": True})[1]["owner"], "Я")
+        self.assertEqual(self.call("/api/setup/nope", "POST", {})[0], 404)
+
+    def test_errors(self):
+        status, body, _ = self.call("/api/setup/sources/nope", "POST", {"enabled": True})
+        self.assertEqual((status, body["error"]), (400, "Нет источника «nope»"))
+        with mock.patch.object(setup_views.autostart, "enable", side_effect=RuntimeError("Bootstrap failed: 5")):
+            status, body, _ = self.call("/api/setup/autostart", "POST", {"on": True})
+        self.assertEqual((status, body["error"]), (409, "Bootstrap failed: 5"))
+
+    def test_saved_step_reloads_settings(self):
+        self.call("/api/setup/knowledge", "POST", {"enabled": False, "owner": "Иван"})
+        self.assertEqual(self.app.cfg["knowledge"]["owner"], "Иван")
+        self.assertEqual(self.app.cfg["db_path"], self.cfg["db_path"])
+
+    def test_status_says_whether_setup_is_needed(self):
+        self.assertTrue(self.call("/api/status")[1]["setup_needed"])
+        (self.tmp / "config.json").write_text("{}")
+        self.assertFalse(self.call("/api/status")[1]["setup_needed"])
 
 
 class GraphApiTests(ServerCase):

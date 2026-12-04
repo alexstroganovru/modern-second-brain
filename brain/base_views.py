@@ -184,10 +184,15 @@ def sources(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None)
     return {"items": items, "pending": summarize.pending_count(conn), "batch_limit": int(cfg["llm"].get("batch_limit", 40))}
 
 
+def sync_running(cfg: dict) -> bool:
+    """Идёт ли синхронизация или пересказ: по status.json и живому процессу."""
+    st = status_mod.read(status_mod.status_path(cfg))
+    return st.get("state") in ("sync", "summarize") and dashboard._alive(st.get("pid"))
+
+
 def start_sync(cfg: dict, run: Callable = subprocess.run) -> str:
     """Запуск синхронизации из панели — той же задачей autostart, что значок: launchd не даст запустить вторую."""
-    st = status_mod.read(status_mod.status_path(cfg))
-    if st.get("state") in ("sync", "summarize") and dashboard._alive(st.get("pid")):
+    if sync_running(cfg):
         raise SyncError("Синхронизация уже идёт")
     try:
         done = run(["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{autostart.LABEL}"],
