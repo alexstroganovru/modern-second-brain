@@ -96,6 +96,12 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Документы", result.stderr)
 
+    def test_script_runs_only_when_fully_downloaded(self):
+        # curl | sh: оборванная загрузка не должна выполнить обрезанный скрипт — всё в main, вызов в последней строке.
+        lines = [l for l in (ROOT / "install.sh").read_text(encoding="utf-8").splitlines() if l.strip()]
+        self.assertEqual(lines[-1], 'main "$@"')
+        self.assertIn("main() {", lines)
+
     def test_script_syntax(self):
         subprocess.run(["sh", "-n", str(ROOT / "install.sh")], check=True)
         if shutil.which("shellcheck"):
