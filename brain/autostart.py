@@ -80,8 +80,9 @@ def enable(root: Path = config.ROOT) -> str:
         if attempt + 1 < BOOTSTRAP_TRIES:
             time.sleep(RETRY_DELAY)
     else:
+        path.unlink(missing_ok=True)  # иначе при следующем входе загрузится вместе с прежним агентом: две синхронизации
         reason = out.stderr.strip() or f"код {out.returncode}"
-        raise RuntimeError(f"{reason}; вручную: launchctl bootstrap {_domain()} {path}")
+        raise RuntimeError(f"{reason}; попробуй позже: brain autostart on")
     for label in LEGACY_LABELS:  # прежнюю метку снимаем, только когда новая встала
         _unload(label)
     return f"синхронизация каждые 15 минут, журнал: {_log_text()}"

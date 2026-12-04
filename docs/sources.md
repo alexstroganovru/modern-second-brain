@@ -92,7 +92,7 @@ Gmail и Яндекс.Почта по IMAP. В базу идут только м
 2. В «Настройках» включи Gmail (или Яндекс.Почту), впиши адрес и пароль приложения, нажми «Проверить»:
    пароль уйдёт в связку ключей, вход проверится.
 
-Вручную, без панели: `security add-generic-password -s brain-mail -a ты@gmail.com -w`
+Вручную, без панели: `security add-generic-password -U -s brain-mail -a ты@gmail.com -w`
 и в `config.json` — `"sources": {"gmail": {"enabled": true, "address": "ты@gmail.com"}}`.
 
 Яндекс отдаёт заголовки по IMAP медленно и не умеет искать по ним, поэтому треды собираются по своему

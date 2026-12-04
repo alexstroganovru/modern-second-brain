@@ -195,13 +195,13 @@ def save(payload: dict) -> dict:
         raise ValueError("Выбери модель из списка или введи её название.")
     if any(chosen["base_url"] == base and required for _, base, required in PROVIDERS) and not api_key(chosen):
         raise ValueError("Для этого провайдера нужен API-ключ.")
-    in_config = False
+    in_config = None
     if "api_key" in payload and chosen.get("api_key"):
         try:
             secret_store.put(KEY_SERVICE, chosen["base_url"], chosen["api_key"])
             chosen["api_key"] = ""  # ключ в связке ключей; старый ключ из config.json уходит
-        except (RuntimeError, ValueError):
-            in_config = True  # связка ключей недоступна: ключ остаётся в config.json с правами 600
+        except (RuntimeError, ValueError) as exc:
+            in_config = str(exc)  # связка ключей недоступна: ключ остаётся в config.json с правами 600
     llm = raw.setdefault("llm", {})
     profiles = llm.setdefault("profiles", {})
     old_url = endpoint(llm["base_url"]) if llm.get("base_url") else ""
@@ -212,6 +212,7 @@ def save(payload: dict) -> dict:
     llm["base_url"] = chosen["base_url"]
     config.write_raw(raw)
     result = describe(raw)
-    if in_config:
+    if in_config is not None:
         result["stored_in_config"] = True  # экран «Настройка» покажет причину и ручную команду
+        result["keychain_error"] = in_config
     return result

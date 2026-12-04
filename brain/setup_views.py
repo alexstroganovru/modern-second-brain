@@ -179,8 +179,10 @@ def save_model(payload: dict) -> dict:
     except (RuntimeError, ValueError) as exc:
         check = {"ok": False, "text": str(exc)}
     if saved.get("stored_in_config"):
-        check = dict(check, text=check["text"] + " Связка ключей не приняла ключ — он сохранён в config.json; "
-                                                 "чтобы перенести его в связку ключей, выполни команду:",
+        reason = saved.get("keychain_error") or "причина неизвестна"
+        warning = (f"Связка ключей не приняла ключ ({reason}), он сохранён в config.json. Чтобы хранить его в связке "
+                   "ключей, выполни команду, а потом сохрани ключ в панели ещё раз")
+        check = dict(check, text=check["text"].rstrip(" .") + ". " + warning + ":",
                      command=secret_store.add_command(llm_settings.KEY_SERVICE, url))
     return {"model": model_state(), "check": check}
 

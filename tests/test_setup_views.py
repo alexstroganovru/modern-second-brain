@@ -133,8 +133,10 @@ class SetupViewsTests(unittest.TestCase):
             result = setup_views.save_model({"base_url": "https://simple-claw.ru/v1", "model": "gpt-6-luna",
                                              "api_key": "sk-secret"})
         check = result["check"]
-        self.assertIn("Связка ключей не приняла ключ", check["text"])
+        self.assertIn(". Связка ключей не приняла ключ (связка ключей не приняла запись (1))", check["text"])
         self.assertIn("config.json", check["text"])
+        self.assertIn("сохрани ключ в панели ещё раз", check["text"])
+        self.assertNotIn("..", check["text"])
         self.assertEqual(check["command"], "security add-generic-password -U -s brain-llm -a https://simple-claw.ru/v1 -w")
         self.assertTrue(result["model"]["has_key"])  # ключ работает: лежит в config.json
         self.assertNotIn("sk-secret", json.dumps(result))

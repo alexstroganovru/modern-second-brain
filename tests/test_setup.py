@@ -63,6 +63,14 @@ class SecretStoreTests(unittest.TestCase):
         self.assertNotIn("sekret-token-123", str(ctx.exception))
         self.assertIn("rejected: ***", str(ctx.exception))
 
+    def test_refusal_message_masks_escaped_secret_form(self):
+        secret = 'p\\"x'            # p \ " x
+        escaped = 'p\\\\\\"x'      # как в строке команды security -i: p \\ \" x
+        fake = fake_command(self.tmp, f"cat >/dev/null\nprintf '%s\\n' 'bad: {escaped} / {secret}' >&2\nexit 1\n")
+        with self.assertRaises(RuntimeError) as ctx:
+            secret_store.put("brain-x", "me", secret, command=[str(fake)])
+        self.assertEqual(str(ctx.exception), "связка ключей не приняла запись (bad: *** / ***)")
+
     def test_add_command_quotes_and_updates_existing(self):
         self.assertEqual(secret_store.add_command("brain-mail", "me@x.ru"),
                          "security add-generic-password -U -s brain-mail -a me@x.ru -w")
@@ -197,7 +205,7 @@ class AutostartTests(unittest.TestCase):
         with mock.patch.object(autostart, "LAUNCHCTL", str(refuse)):
             with self.assertRaises(RuntimeError) as ctx:
                 autostart.enable(Path("/opt/brain"))
-        self.assertIn("launchctl bootstrap", str(ctx.exception))
+        self.assertIn("brain autostart on", str(ctx.exception))
 
 
     def test_enable_retries_bootstrap_after_transient_failure(self):
@@ -214,9 +222,11 @@ class AutostartTests(unittest.TestCase):
         legacy.write_text("старый")
         refuse = fake_command(self.tmp, f'echo "$@" >> "{self.calls}"\n[ "$1" = bootstrap ] && {{ echo "Bootstrap failed: 5" >&2; exit 5; }}\nexit 0\n')
         with mock.patch.object(autostart, "LAUNCHCTL", str(refuse)):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as ctx:
                 autostart.enable(Path("/opt/brain"))
         self.assertTrue(legacy.exists())  # без нового агента старый не трогаем
+        self.assertFalse((self.tmp / "agents" / "local.brain.sync.plist").exists())  # и новый не оставляем
+        self.assertIn("brain autostart on", str(ctx.exception))
         self.assertEqual(len([l for l in self.log() if l.startswith("bootstrap")]), 3)
 
 

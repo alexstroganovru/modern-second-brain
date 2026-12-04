@@ -64,7 +64,8 @@ def put(service: str, account: str, secret: str, command: Optional[List[str]] = 
     line = f"add-generic-password -U -s {_quote(service)} -a {_quote(account)} -w {_quote(secret)}\n"
     out = _run(command or [_security(), "-i"], stdin=line)
     problem = out.stderr.strip()
-    if secret:
-        problem = problem.replace(secret, "***")  # security может повторить введённую строку в ошибке
+    for form in (secret, _quote(secret)[1:-1]):  # security может повторить строку и в экранированном виде
+        if form:
+            problem = problem.replace(form, "***")
     if out.returncode != 0 or problem:
         raise RuntimeError(f"связка ключей не приняла запись ({problem or out.returncode})")
